@@ -2212,10 +2212,10 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
               <table>
                 <thead>
                   <tr><th>#</th><th>Vehículo</th><th>Titular</th><th>Año</th><th>País</th>
-                  <th class="num">Último Valor</th></tr>
+                  <th>Venta</th><th class="num">Valor de venta</th><th></th></tr>
                 </thead>
                 <tbody id="tbody-autos-vendidos">
-                  <tr><td colspan="6"><div class="loader"><div class="spinner"></div></div></td></tr>
+                  <tr><td colspan="8"><div class="loader"><div class="spinner"></div></div></td></tr>
                 </tbody>
               </table>
             </div>
@@ -15668,7 +15668,8 @@ async function loadAutos() {
   const supNames = new Set(vendidosSup.map(r => (r.nombre||'').trim().toLowerCase()));
   const vendidos = [...vendidosSup, ...AUTOS_HIST_DATA
     .filter(a => a.vendida && !supNames.has(a.nombre.trim().toLowerCase()))
-    .map(a => ({ nro:a.nro, nombre:a.nombre, titular:a.titular, anio_modelo:null, pais:a.pais, valor_2026:a.valor_venta||0 }))];
+    .map((a, i) => ({ id:'h:' + i, _hist:true, nro:a.nro, nombre:a.nombre, titular:a.titular, anio_modelo:null, pais:a.pais, vendido:true, valor_venta:a.valor_venta||0, valor_2026:a.valor_venta||0 }))];
+  window._autosVendidos = vendidos;   // v268 — para la ficha de los vendidos
   // Conectar con renderAutos (para que el orden por columna funcione)
   window._autosRows = activos;
   window._autosGasMap = gasMap;
@@ -15701,8 +15702,10 @@ async function loadAutos() {
         <td>${r.titular}</td>
         <td>${r.anio_modelo||'—'}</td>
         <td><span class="badge badge-${colPais[r.pais]||'arg'}">${r.pais}</span></td>
-        <td class="num">$${fmt(r.valor_2026)}</td>
-      </tr>`).join('') || '<tr><td colspan="6" style="color:var(--text3);text-align:center;padding:20px">No hay vehículos vendidos</td></tr>';
+        <td style="font-size:11px">${r.fecha_venta ? new Date(String(r.fecha_venta).slice(0,10) + 'T12:00:00').toLocaleDateString('es-AR') : '—'}</td>
+        <td class="num">${(r.valor_venta || r.valor_2026) ? '$' + fmt(r.valor_venta || r.valor_2026) : '—'}</td>
+        <td><button class="btn-secondary" style="padding:3px 8px;font-size:11px" onclick="verFichaAuto('${r.id}')">Ficha</button></td>
+      </tr>`).join('') || '<tr><td colspan="8" style="color:var(--text3);text-align:center;padding:20px">No hay vehículos vendidos</td></tr>';
   }
 }
 
@@ -15841,19 +15844,26 @@ async function venderAuto() {
 }
 
 async function verFichaAuto(id) {
-  const auto = (window._autosCache || []).find(a => a.id === id);
+  /* v268 — también los vendidos (Timoteo, 27/11): los de la base por id y los que sólo están en el histórico ('h:…'). */
+  const auto = (window._autosCache || []).find(a => a.id === id) || (window._autosVendidos || []).find(a => a.id === id);
   if (!auto) return toast('No encontré el vehículo', 'error');
   const norm = s => (s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
   const na = norm(auto.nombre);
   // Match histórico por nombre (uno contiene al otro)
   const hist = AUTOS_HIST_DATA.find(h => { const nh = norm(h.nombre); return nh && na && (nh.includes(na) || na.includes(nh)); });
-  const valores = hist ? hist.valores : {};
+  const valores = { ...(hist ? hist.valores : {}) };
+  // v268 — la base manda sobre el histórico cuando tiene un valor distinto de 0
+  for (let y = 2017; y <= 2026; y++) { const v = Number(auto['valor_' + y]); if (v) valores[y] = v; }
+  const _vendido = auto.vendido === true || auto.activo === false || !!auto._hist;
+  const _anioVta = auto.fecha_venta ? Number(String(auto.fecha_venta).slice(0, 4)) : null;
+  if (_vendido && _anioVta) Object.keys(valores).forEach(y => { if (Number(y) >= _anioVta) delete valores[y]; });
+  { const _ys = Object.keys(valores).map(Number).sort((a,b)=>a-b); for (const y of _ys) { if (Number(valores[y])) break; delete valores[y]; } }  // v268 — sin los años previos a tenerlo
   const YEARS = Object.keys(valores).map(Number).sort((a,b)=>a-b);
   // Gastos por año (todos los años) + patente vía alertas
   let gastos = [], patente = null;
   try {
     const [{ data: gg }, { data: al }] = await Promise.all([
-      sb.from('movimientos_autos').select('anio,patente,seguro,service,otros_gastos,total_usd').eq('auto_id', id).order('anio'),
+      auto._hist ? Promise.resolve({ data: [] }) : sb.from('movimientos_autos').select('anio,patente,seguro,service,otros_gastos,total_usd').eq('auto_id', id).order('anio'),
       sb.from('alertas').select('*').eq('activa', true).ilike('descripcion', '%patente%'),
     ]);
     gastos = gg || [];
@@ -15897,14 +15907,18 @@ async function verFichaAuto(id) {
       <div style="font-family:'DM Serif Display',serif;font-size:25px;letter-spacing:5px;color:#A8842F;margin-top:1px">OFFIDA</div>
     </div>
     <div class="header">
-      <div class="sub">${auto.pais} · ${auto.titular} · Vehículo</div>
+      <div class="sub">${auto.pais} · ${auto.titular} · Vehículo${_vendido ? ' · VENDIDO' : ''}</div>
       <h1>${auto.nombre}</h1>
     </div>
     <div class="grid">
       <div class="field"><label>Titular</label><p>${auto.titular}</p></div>
       <div class="field"><label>País</label><p>${auto.pais}</p></div>
       <div class="field"><label>Año / Modelo</label><p>${auto.anio_modelo||'—'}</p></div>
-      <div class="field"><label>Valor actual (2026)</label><p>USD ${fmt(val26)}</p></div>
+      ${_vendido
+        ? `<div class="field"><label>Vendido</label><p>${auto.fecha_venta ? new Date(String(auto.fecha_venta).slice(0,10) + 'T12:00:00').toLocaleDateString('es-AR') : 'sin fecha'} · USD ${fmt(auto.valor_venta || 0)}</p></div>`
+        : `<div class="field"><label>Valor actual (2026)</label><p>USD ${fmt(val26)}</p></div>`}
+      ${auto.vin ? `<div class="field"><label>VIN</label><p style="font-family:monospace;letter-spacing:.5px">${auto.vin}</p></div>` : ''}
+      ${auto.valor_compra > 0 ? `<div class="field"><label>Compra</label><p>${auto.fecha_compra ? new Date(String(auto.fecha_compra).slice(0,10) + 'T12:00:00').toLocaleDateString('es-AR') + ' · ' : ''}USD ${fmt(auto.valor_compra)}</p></div>` : ''}
       <div class="field"><label>Patente (N° cliente)</label><p>${patente?(patente.num_cliente||'Sí'):'—'}</p></div>
       <div class="field"><label>Gastos totales (${(new Date()).getFullYear()})</label><p>USD ${fmt(totalGastos)}</p></div>
     </div>
@@ -20548,7 +20562,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261120-267';
+const APP_VERSION = '20261127-268';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
