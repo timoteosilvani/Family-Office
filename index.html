@@ -12405,7 +12405,7 @@ async function _resultadoPeriodo(o) {
   const { anio, m1, m2, pe = [], autos = [], props = [], titFilter = [], share = () => 1, vProp, vAuto, cuentaFO = () => true } = o;
   const peIds = pe.map(p => p.id), autoIds = autos.map(a => a.id);
   const [mpeR, mauR, socR] = await Promise.all([
-    peIds.length ? sb.from('movimientos_pe').select('pe_id,mes,utilidad,gastos,impuestos,comentarios,notas').eq('anio', anio).gte('mes', m1).lte('mes', m2).in('pe_id', peIds).then(r => r, () => ({ data: [] })) : Promise.resolve({ data: [] }),
+    peIds.length ? sb.from('movimientos_pe').select('pe_id,mes,utilidad,gastos,impuestos,comentarios,notas,detalle').eq('anio', anio).gte('mes', m1).lte('mes', m2).in('pe_id', peIds).then(r => r, () => ({ data: [] })) : Promise.resolve({ data: [] }),
     autoIds.length ? sb.from('movimientos_autos').select('auto_id,mes,total_usd').eq('anio', anio).gte('mes', m1).lte('mes', m2).in('auto_id', autoIds).then(r => r, () => ({ data: [] })) : Promise.resolve({ data: [] }),
     sb.from('sociedades').select('id,titular,nombre').then(r => r, () => ({ data: [] })),
   ]);
@@ -12429,7 +12429,7 @@ async function _resultadoPeriodo(o) {
   (mpeR.data || []).forEach(r => { const p = peById[r.pe_id];
     const u = _porCalc(p) ? 0 : (Number(r.utilidad)||0);
     const v = (u - (Number(r.gastos)||0) - (Number(r.impuestos)||0)) * share(p || {});
-    if (!_porCalc(p) && _conv(p, r.mes, r)) peExcl += v; else peCob += v; });
+    if (!_porCalc(p) && _conv(p, r.mes, r)) { const cv = _peConvMonto(r) * share(p || {}); peExcl += cv; peCob += v - cv; } else peCob += v; });
   pe.filter(_porCalc).forEach(p => { peCob += (_cr(p, m2) - _cr(p, m1 - 1)) * share(p); });
   const autoById = {}; autos.forEach(a => autoById[a.id] = a);
   const gAutos = (mauR.data || []).reduce((s, r) => s + (Number(r.total_usd)||0) * share(autoById[r.auto_id] || {}), 0);
@@ -12440,6 +12440,10 @@ async function _resultadoPeriodo(o) {
   if (m1 === 1 && vAuto) autos.forEach(x => { const a = vAuto(x, anio - 1), b = vAuto(x, anio); if (a > 0.5 && b > 0.5) revAuto += (b - a) * share(x); });
   return { peCob, peExcl, gAutos, gSoc, revProp, revAuto, conReval: m1 === 1 };
 }
+// v269 — parte de una fila de movimientos_pe que fue conversión sin movimiento de fondos (TGA FINANCIAL FC, oct 2026:
+// 16.957,50 = 6.957,50 en efectivo + 10.000 a TGA). Sin `detalle.conversion` se toma toda la utilidad (TGA FINANCIAL, abr 2026).
+function _peConvMonto(m) { const u = Number(m && m.utilidad) || 0; const c = m && m.detalle && m.detalle.conversion;
+  return (c === undefined || c === null || c === '') ? u : Math.min(u, Number(c) || 0); }
 // Las filas del cuadro (mismo formato en los tres informes)
 function _resultadoHTML(r, o) {
   const { rentaNeta = 0, rendInv = 0, titulo, conNoRealizado, personales, nota } = o;
@@ -14015,7 +14019,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         const _p = pe.find(x => x.id === m.pe_id), _t = JSON.stringify(m.comentarios || {}) + ' ' + (m.notas || '');
         const _cv = _p && _p.cerrada === true && _p.fecha_cierre && +String(_p.fecha_cierre).slice(0,4) === ANIO && +String(_p.fecha_cierre).slice(5,7) === +m.mes
           && ((Number(_p.traspaso_usd) || 0) > 0.5 || /particip|convier|convers|transforma|sin movimiento/i.test(_t));
-        if (_cv) d.convPer += u; else d.cobPer += u; } });
+        if (_cv) { const cv = _peConvMonto(m); d.convPer += cv; d.cobPer += u - cv; } else d.cobPer += u; } });
   }
   if (peIds.length) {
     const { data: uh } = await sb.from('utilidad_anual_pe').select('*');
@@ -14194,7 +14198,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
   const _recibido = (peR.data || []).filter(p => !_esDe(p, ANIO) && p.cerrada === true && _enPer(p.fecha_cierre) && p.traspaso_a
       && pe.some(x => _nPE(x.nombre) === _nPE(p.traspaso_a)))
     .map(p => { const mc = +String(p.fecha_cierre).slice(5, 7);
-      const conv = ((window._peMovsByPe || {})[p.id] || []).filter(m => +m.anio === ANIO && +m.mes === mc && _rx.test(JSON.stringify(m.comentarios || {}) + ' ' + (m.notas || ''))).reduce((t, m) => t + (Number(m.utilidad) || 0), 0);
+      const conv = ((window._peMovsByPe || {})[p.id] || []).filter(m => +m.anio === ANIO && +m.mes === mc && _rx.test(JSON.stringify(m.comentarios || {}) + ' ' + (m.notas || ''))).reduce((t, m) => t + _peConvMonto(m), 0);
       const dest = pe.find(x => _nPE(x.nombre) === _nPE(p.traspaso_a));
       return { p, v: ((Number(p.traspaso_usd) || 0) || conv) * share(dest), dest }; }).filter(x => x.v > 0.5);
   const trasInExt = _recibido.reduce((t, x) => t + x.v, 0);
@@ -15920,7 +15924,7 @@ async function verFichaAuto(id) {
       ${auto.vin ? `<div class="field"><label>VIN</label><p style="font-family:monospace;letter-spacing:.5px">${auto.vin}</p></div>` : ''}
       ${auto.valor_compra > 0 ? `<div class="field"><label>Compra</label><p>${auto.fecha_compra ? new Date(String(auto.fecha_compra).slice(0,10) + 'T12:00:00').toLocaleDateString('es-AR') + ' · ' : ''}USD ${fmt(auto.valor_compra)}</p></div>` : ''}
       <div class="field"><label>Patente (N° cliente)</label><p>${patente?(patente.num_cliente||'Sí'):'—'}</p></div>
-      <div class="field"><label>Gastos totales (${(new Date()).getFullYear()})</label><p>USD ${fmt(totalGastos)}</p></div>
+      <div class="field"><label>Gastos totales</label><p>USD ${fmt(totalGastos)}</p></div>
     </div>
     ${YEARS.length ? `<div class="section">Valorización histórica (USD)</div>
     <div class="vals">
@@ -16779,7 +16783,7 @@ async function hidratarPEHist() {
   try {
     const [{ data: pos }, { data: movs }] = await Promise.all([
       sb.from('private_equity').select('*'),
-      sb.from('movimientos_pe').select('pe_id,anio,mes,utilidad,aporte_capital,comentarios,notas').limit(9000),
+      sb.from('movimientos_pe').select('pe_id,anio,mes,utilidad,aporte_capital,comentarios,notas,detalle').limit(9000),
     ]);
     if (!pos || !pos.length) return _peHidratado;
     // v256 — movimientos por posición y mes, para cortar el año en el mes del informe (peCalc con mesCorte)
@@ -20562,7 +20566,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261127-268';
+const APP_VERSION = '20261130-269';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
