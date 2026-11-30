@@ -3767,12 +3767,12 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
         <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:16px;margin-bottom:20px">
           <div>
             <div class="section-title" style="margin-bottom:4px">Informes periódicos</div>
-            <p style="color:var(--text3);font-size:13px;margin:0">C&oacute;mo cerr&oacute; el per&iacute;odo: mensual, semestral o anual, generado en vivo desde los datos cargados.</p>
+            <p style="color:var(--text3);font-size:13px;margin:0">C&oacute;mo cerr&oacute; el per&iacute;odo: mensual, trimestral o anual, generado en vivo desde los datos cargados.</p>
           </div>
           <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
             <div><label class="fld">Cliente</label><select class="fld" id="rep-cliente" style="min-width:150px" onchange="generarReporte()"></select></div>
             <div><label class="fld">Tipo de reporte</label><select class="fld" id="rep-tipo" onchange="repTipoChange()">
-              <option value="mensual">Mensual</option><option value="semestral">Semestral</option><option value="anual">Anual</option></select></div>
+              <option value="mensual">Mensual</option><option value="trimestral">Trimestral</option><option value="anual">Anual</option></select></div>
             <div><label class="fld">Período</label><select class="fld" id="rep-periodo" onchange="generarReporte()"></select></div>
             <button class="btn-primary" style="width:auto;padding:9px 18px;align-self:flex-end" onclick="exportarReportePDF()">🖨 Imprimir</button>
           </div>
@@ -9203,7 +9203,7 @@ async function exportarReportePDF() {
     // v253 — "Informe Semestral" / "Informe Anual" como el mensual dice "Informe Mensual" (Timoteo, 28/10)
     titulo: (() => { const t = window._repTitulo || '', tipo = (document.getElementById('rep-tipo') || {}).value;
       if (t.indexOf('Mensual') >= 0 || tipo === 'mensual') return 'Informe Mensual';
-      if (tipo === 'semestral') return 'Informe Semestral';
+      if (tipo === 'trimestral') return 'Informe Trimestral';
       if (tipo === 'anual') return 'Informe Anual';
       return 'Informe Periódico'; })(),
     subtitulo: (window._repTitulo || 'Informe').replace(/^Informe (Mensual )?· /, ''),   // v261 — el título ya dice "Informe Mensual" (Timoteo, 04/11)
@@ -10008,7 +10008,7 @@ async function renderRepCliente() {
         <tr style="background:var(--gold-soft,#f6efe0);font-weight:700"><td>Cobertura = renta neta anual ÷ gasto familiar</td><td class="num">${GF12 ? Math.round(GEN / GF12 * 100) + '%' : '—'}</td></tr>
         ${_prestRec > 0.5 ? `<tr><td style="color:var(--text3)">Aparte, no es renta: capital de préstamos PE por recuperar</td><td class="num" style="color:var(--text3)">$${fmt(Math.round(_prestRec))}</td></tr>` : ''}
       </tbody></table>
-      <p style="font-size:10.5px;color:var(--text3);margin:6px 0 0">Es la base del "Real contra lo proyectado" del semestral y de la proyección del anual. Préstamos de PE: lo cobrado devuelve capital, así que no suma a la renta hasta recuperar todo lo aportado.</p></div>`;
+      <p style="font-size:10.5px;color:var(--text3);margin:6px 0 0">Es la base del "Real contra lo proyectado" del trimestral y de la proyección del anual. Préstamos de PE: lo cobrado devuelve capital, así que no suma a la renta hasta recuperar todo lo aportado.</p></div>`;
   // Liquidez
   const _liqP = (() => { const inm = vB, prest = _prestRec, ili = TOT - inm - prest, T = TOT || 1, w = v => Math.max(0, v / T * 100).toFixed(2), pp = v => (v / T * 100).toFixed(1).replace('.', ',') + '%';
     return `<div class="card" style="margin-bottom:14px"><div class="section-title" style="font-size:13px;margin:0 0 8px">Liquidez <span style="font-weight:400;font-size:11px;opacity:.85">· en cuánto tiempo se convierte en efectivo</span></div>
@@ -10448,7 +10448,8 @@ function repPeriodoOpts(){
   const mn=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
   let o='';
   if(tipo==='anual'){ years.forEach(y=>{ o+=`<option value="A-${y}">${y} · Ejercicio completo</option>`; }); }
-  else if(tipo==='semestral'){ years.forEach(y=>{ o+=`<option value="S-${y}-1">${y} · Semestre 1 (ene-jun)</option><option value="S-${y}-2">${y} · Semestre 2 (jul-dic)</option>`; }); }
+  /* v270 — TRIMESTRALES EN LUGAR DE SEMESTRALES (Timoteo, 30/11): se dan de baja los semestrales. */
+  else if(tipo==='trimestral'){ const _tq=['ene-mar','abr-jun','jul-sep','oct-dic']; years.forEach(y=>{ for(let q=4;q>=1;q--) o+=`<option value="T-${y}-${q}">${y} · Trimestre ${q} (${_tq[q-1]})</option>`; }); }
   else { years.forEach(y=>{ for(let m=1;m<=12;m++) o+=`<option value="M-${y}-${m}">${y} · ${mn[m-1]}</option>`; }); }
   per.innerHTML=o;
   /* v184 — arranca en el periodo en curso y no en "enero de 2026", que era el
@@ -10459,7 +10460,7 @@ function repPeriodoOpts(){
      semestral del S1 (en el S1, el S2 del año anterior). El anual queda en el año en curso. */
   const _mp = _m === 1 ? 12 : _m - 1, _yp = _m === 1 ? _y - 1 : _y;
   const _quiero = tipo === 'anual'     ? 'A-' + _y
-                : tipo === 'semestral' ? (_m <= 6 ? 'S-' + (_y - 1) + '-2' : 'S-' + _y + '-1')
+                : tipo === 'trimestral' ? (_m <= 3 ? 'T-' + (_y - 1) + '-4' : 'T-' + _y + '-' + (Math.ceil(_m / 3) - 1))
                 :                        'M-' + _yp + '-' + _mp;
   if (Array.from(per.options).some(o => o.value === _quiero)) per.value = _quiero;
 }
@@ -13802,13 +13803,11 @@ async function generarReporte() {
     return generarInforme(tit, y, m1, m2, lbl, corto, nom); };
   if ((_x = _per.match(/^A-(\d{4})$/)))
     return _corta(+_x[1], 1, 12, 'Ejercicio ' + _x[1], _x[1], 'ejercicio');
-  if ((_x = _per.match(/^S-(\d{4})-(\d)$/))) {
-    const y = +_x[1], sem = +_x[2];
-    return sem === 1
-      ? _corta(y, 1,  6, 'Primer semestre '  + y, y + ' · S1', 'semestre')
-      : _corta(y, 7, 12, 'Segundo semestre ' + y, y + ' · S2', 'semestre');
+  if ((_x = _per.match(/^T-(\d{4})-([1-4])$/))) {
+    const y = +_x[1], q = +_x[2], _qn = ['Primer', 'Segundo', 'Tercer', 'Cuarto'][q - 1];
+    return _corta(y, 3 * q - 2, 3 * q, _qn + ' trimestre ' + y, y + ' · T' + q, 'trimestre');
   }
-  return generarInforme(tit, 2026, 1, 6, 'Primer semestre 2026', '2026 · S1', 'semestre');
+  return _corta(_uY, 1, 3, 'Primer trimestre ' + _uY, _uY + ' · T1', 'trimestre');
 }
 
 // Informe patrimonial completo. Período = meses [M1..M2] del año ANIO.
@@ -14470,7 +14469,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         <tr><td>Gasto familiar</td><td class="num">${$s(_prGF)}</td><td class="num">${$s(_prGF)}</td><td style="font-size:9.5px;color:var(--text3)">promedio mensual × 12</td></tr>
         <tr style="${OFF_TOT_CSS}"><td>Patrimonio proyectado al 31/12/${ANIO + 1}</td><td></td><td class="num">$${fmt(Math.round(patrimonioActual + _prNeta + _prGF))}</td><td style="font-size:9.5px">sin revaluaciones ni compras</td></tr>
       </tbody></table>
-      <p style="font-size:10px;color:var(--text3);margin:6px 0 0">Esta proyección es la base del "Real contra lo proyectado" de los semestrales de ${ANIO + 1}.</p></div>`;
+      <p style="font-size:10px;color:var(--text3);margin:6px 0 0">Esta proyección es la base del "Real contra lo proyectado" de los trimestrales de ${ANIO + 1}.</p></div>`;
   const _proyS = `<div class="card no-corta" style="margin-bottom:12px">
       <div class="section-title" style="font-size:14px;margin-bottom:8px">Real contra lo proyectado · ${PER_CORTO}</div>
       <table class="tbl-compacta"><thead><tr><th>Componente</th><th class="num">${ANIO - 1} completo</th><th class="num">Proyectado</th><th class="num">Real</th><th class="num">Diferencia</th></tr></thead><tbody>
@@ -20566,7 +20565,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261130-269';
+const APP_VERSION = '20261130-270';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
