@@ -12836,7 +12836,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     if (r && r.referencia === 'NETO' && rubro !== 'renta') return _cuentaDe(nro, 'renta', mes);
     return r && r.cuenta_id ? r.cuenta_id : null;     // efectivo / CASH / pospuesto no tocan ninguna cuenta
   };
-  const _porCuenta = {};   // cuenta_id -> { propId -> {cobro, pago} }
+  const _porCuenta = {}, _coOT = {};   // cuenta_id -> { propId -> {cobro, pago} } · _coOT: parte del copropietario (v273)
   const _propById = {}; props.forEach(p => _propById[p.id] = p);
   (mpR.data||[]).forEach(m => {
     const p = _propById[m.propiedad_id]; if (!p || p.nro == null) return;
@@ -12849,7 +12849,12 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       const cid = _cuentaDe(p.nro, rubro, m.mes); if (!cid) return;
       const c = _porCuenta[cid] = _porCuenta[cid] || {};
       const d = c[p.id] = c[p.id] || { cobro:0, pago:0 };
-      if (esIn) d.cobro += v*sh; else d.pago += v*sh;
+      /* v273 — COPROPIEDAD (Embajada Chile, FC/FCC): si la cuenta es del cliente, por ella pasa el monto entero; la parte
+         del otro copropietario es un movimiento con otro titular (lo pagó o lo cobró el cliente por él). */
+      const _coEnt = !esFO && COTIT[p.titular] && sh < 1 && bancos.some(b => b.id === cid);
+      const vc = _coEnt ? v : v*sh;
+      if (esIn) d.cobro += vc; else d.pago += vc;
+      if (_coEnt) { const o = _coOT[p.id] = _coOT[p.id] || { p, v: 0 }; o.v += (esIn ? 1 : -1) * v * (1 - sh); }
     };
     _RUB_IN .forEach(r => add(r, r, true));
     _RUB_OUT.forEach(r => add(r, r, false));
@@ -13256,6 +13261,13 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     _T.cap.push({ v, nota: a.notas || '', n: (v < 0 ? 'retiro de ' : 'aporte a ') + _bNom(b || {}) + (a.detalle ? ' · ' + a.detalle : '') + ' · ' + String(a.fecha).slice(8,10) + '/' + String(a.fecha).slice(5,7) }); });
   _lnOtros.forEach(l => _T.ot.push({ v: l.v, n: l.n + ' (' + l.tit + ')' }));
   _ajenoOT.forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push({ v: o.v, n: o.n }); });   // v263
+  /* v273 — RENTAS Y GASTOS DE UNA PROPIEDAD DEL CLIENTE QUE PASAN POR LA CUENTA DE OTRO TITULAR (Solar de Terreno de YAC:
+     la CI y el IP de octubre salieron de Itaú Fionder, de M). El gasto es del cliente pero la plata no salió de sus bancos:
+     es un movimiento con otro titular (del lado de M ya se veía). */
+  if (!esFO) Object.entries(_porCuenta).forEach(([cid, ps]) => { if (_ids.has(cid)) return; const b = _bnAll[cid]; if (!b) return;
+    Object.entries(ps).forEach(([pid, d]) => { const p = _propById[pid], v = (d.pago || 0) - (d.cobro || 0); if (!p || Math.abs(v) < 0.5) return;
+      _T.ot.push({ v, n: p.nombre + ': ' + (v > 0 ? 'lo pagó ' : 'lo cobró ') + _bNom(b) + ' (' + b.titular + ')' }); }); });
+  Object.values(_coOT).forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push({ v: o.v, n: o.p.nombre + ': parte de ' + Object.keys(COTIT[o.p.titular]).filter(t => t !== tit).join(', ') + (o.v < 0 ? ' pagada' : ' cobrada') + ' por ' + tit }); });
   /* v261 — UNA POSICIÓN DE PE QUE PASA A OTRO TITULAR (TGA FINANCIAL de FC → TGA de H, abril 2026) sale del patrimonio sin ser
      resultado: va con los movimientos con otros titulares. Y al revés, la que llega de otro titular. Valor: lo que valía antes. */
   { const _todosPE = peR.data || [], _ini0 = anio + '-' + _pad2(m1) + '-01';
@@ -20666,7 +20678,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261130-273';
+const APP_VERSION = '20261130-274';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
