@@ -12522,12 +12522,41 @@ function _revHTML() {
   if (!r.length) return `<div class="no-pdf" style="border:1px solid var(--esp);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12px;color:var(--esp)"><b>Para revisar antes de mandar:</b> nada pendiente en este informe.</div>`;
   return `<div class="no-pdf" style="border:1px solid var(--gold);background:var(--gold-soft,#f6efe0);border-radius:8px;padding:10px 14px;margin-bottom:14px">
     <div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-weight:700;font-size:14px;color:var(--gold)">Para revisar antes de mandar · ${r.length}</div>
-    <span style="font-size:11px;color:var(--text3)">sólo para vos · no sale en el PDF</span></div>
+    <span style="font-size:11px;color:var(--text3)">sólo para vos · no sale en el PDF <button class="btn-secondary" style="padding:3px 10px;font-size:11px;margin-left:8px" onclick="imprimirRevision(this)">🖨 Imprimir esta hoja</button></span></div>
     ${r.map(x => `<div style="padding:7px 0 2px;border-top:1px solid #e6d3a3;margin-top:6px">
       <div style="font-weight:600;font-size:12.5px">${x.tit}</div>
       <ul style="margin:3px 0 0 18px;padding:0;font-size:12px;line-height:1.45">${x.items.map(i => `<li>${i}</li>`).join('')}</ul>
       ${x.ayuda ? `<div style="font-size:11px;color:var(--text3);margin-top:2px">${x.ayuda}</div>` : ''}</div>`).join('')}
   </div>`;
+}
+
+/* v275 — imprimir sólo la hoja "Para revisar antes de mandar" (Timoteo, 03/12: "dejame imprimir esa hoja sola").
+   Abre una ventana con el título del informe, el cliente y la lista, sin el resto del informe. */
+function imprimirRevision(btn) {
+  const box = btn && btn.closest('.no-pdf'); if (!box) return;
+  const clon = box.cloneNode(true); clon.querySelectorAll('button').forEach(b => b.parentElement.remove());   // saca el botón y el "sólo para vos"
+  const sel = document.getElementById('rep-cliente');
+  const cli = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+  const tit = (window._repTitulo || 'Informe') + (cli ? ' · ' + cli : '');
+  const hoy = new Date().toLocaleDateString('es-AR');
+  const esc = t => String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const w = window.open('', '_blank'); if (!w) return toast('El navegador bloqueó la ventana de impresión', 'error');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Para revisar · ${esc(tit)}</title>
+    <style>
+      :root { --gold:#A8842F; --gold-soft:#fff; --text3:#666; --esp:#2e7d4f; --usa:#b23b3b; }
+      @page { size:A4 portrait; margin:12mm; }
+      body { font-family:Helvetica,Arial,sans-serif; color:#111; max-width:720px; margin:0 auto; padding:18px; }
+      h1 { font-size:18px; margin:0 0 2px; } .sub { font-size:11px; color:#666; margin-bottom:14px; }
+      .print-btn { position:fixed; top:14px; right:14px; background:#A8842F; color:#fff; border:none; padding:8px 18px; border-radius:6px; cursor:pointer; }
+      @media print { .print-btn { display:none; } }
+    </style></head><body>
+    <button class="print-btn" onclick="window.print()">🖨 Imprimir</button>
+    <h1>Para revisar antes de mandar</h1>
+    <div class="sub">${esc(tit)} · ${hoy}</div>
+    ${clon.outerHTML}
+    </body></html>`);
+  w.document.close(); w.focus();
+  setTimeout(() => { try { w.print(); } catch (e) {} }, 300);
 }
 
 async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
@@ -20678,7 +20707,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261130-274';
+const APP_VERSION = '20261203-275';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
