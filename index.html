@@ -10356,7 +10356,7 @@ async function _exportarPDF(opt) {
     /* AJUSTE: la hoja fija y los bloques "junto" tienen que entrar en una hoja; un bloque que se pasa por poco (hasta 25 %)
        también se achica en vez de partirse. Achicar = dibujarlo más ancho y después reducir la imagen (como el zoom de antes). */
     function ajustar(bs, altoHdr) {
-      var lim = PAG_MM / MM;   // alto útil en px a escala 1
+      var lim = PAG_MM * 0.975 / MM;   // alto útil en px a escala 1 · v277 — 2,5 % de margen
       bs.forEach(function (el, i) { var h = alto(el), base = (i === 1 && altoHdr) ? lim - altoHdr : lim;
         var fija = el.matches('.hoja-fija,.junto');
         if (!(fija ? h > base : (h > base && h <= base / 0.75))) return;
@@ -10386,15 +10386,15 @@ async function _exportarPDF(opt) {
       for (var i = 0; i < bs.length; i++) {
         var el = bs[i], z = el._z || 1, r = el.getBoundingClientRect(), y0 = r.top + top0, y1 = r.bottom + top0, hmm = (y1 - y0) * z * MM;
         if (forzado(el) || (el.matches('.hoja-fija') && i > 1)) nueva();
-        var resto = PAG_MM - usado - (hojas[hojas.length - 1].length ? GAP_MM : 0);
+        var resto = PAG_MM * 0.975 - usado - (hojas[hojas.length - 1].length ? GAP_MM : 0);   // v277 — margen: lo medido y lo dibujado difieren unos mm
         /* un título se queda con lo que sigue */
         if (el.matches('.rep-h2,.section-title,h2,h3') && bs[i + 1]) { var rn = bs[i + 1].getBoundingClientRect(), hn = Math.min((rn.bottom - rn.top) * (bs[i + 1]._z || 1) * MM, 45);
-          if (hmm + GAP_MM + hn > resto) { nueva(); resto = PAG_MM; } }
+          if (hmm + GAP_MM + hn > resto) { nueva(); resto = PAG_MM * 0.975; } }
         if (hmm <= resto + 0.5) { poner(el, y0, y1, z); continue; }
-        if (hmm <= PAG_MM + 0.5) { nueva(); poner(el, y0, y1, z); continue; }
+        if (hmm <= PAG_MM * 0.975 + 0.5) { nueva(); poner(el, y0, y1, z); continue; }
         /* más alto que una hoja: se parte entre filas o entre cuadros */
         var C = cortesDe(el, z), ini = 0, guard = 0;
-        if (resto < 50) { nueva(); resto = PAG_MM; }
+        if (resto < 50) { nueva(); resto = PAG_MM * 0.975; }
         while (ini < C.h - 1 && guard++ < 100) {
           var cab = resto / MM / z, lim2 = ini + cab, corte = null;
           if (lim2 >= C.h) corte = C.h;
@@ -10402,7 +10402,7 @@ async function _exportarPDF(opt) {
             if (corte === null) for (var c2 = C.cand.length - 1; c2 >= 0; c2--) { var yy = C.cand[c2]; if (yy > lim2 || yy <= ini + 30) continue; if (libre(yy, C.duros)) { corte = yy; break; } }
             if (corte === null) corte = lim2; }
           poner(el, y0 + ini, y0 + corte, z); ini = corte;
-          if (ini < C.h - 1) { nueva(); resto = PAG_MM; }
+          if (ini < C.h - 1) { nueva(); resto = PAG_MM * 0.975; }
         }
       }
       window._pdfDbg = bs.map(function (e) { return (e.className || e.tagName).toString().slice(0, 30) + ' h=' + Math.round(alto(e)) + ' z=' + (e._z || 1).toFixed(2) + (forzado(e) ? ' F' : ''); });
@@ -12821,48 +12821,8 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     bancos.forEach(b => { const x = netoAt(b.id, m); caja += x.mes ? x.neto : (prevDic[b.id]||0); });
     _serieMes.push({ lbl:_mesesTx[m], v: _fijoEn(m) + caja, mes:m });
   }
-  const _barrasMes = (() => {
-    if (_serieMes.length < 2) return '';
-    const vs = _serieMes.map(x => x.v);
-    const max = Math.max(...vs), min = Math.min(...vs);
-    /* El piso NO es cero a proposito: dentro del año solo se mueve la caja, y
-       desde cero las doce columnas se verian iguales. Para que igual se entienda
-       cuanto vale cada barra, el eje de la izquierda dice los montos. */
-    const piso = 0;   // v261 — el eje arranca en cero (Timoteo, 03/11) y cada barra lleva su valor arriba
-    // PADT deja aire arriba para que la etiqueta mas alta del eje no se corte.
-    const PADL = 38, PADT = 16, W = 300, H = 158, padB = 18;   // v261 — más angosto: columnas finas y juntas (Timoteo, 04/11)
-    const alto = H - padB - PADT;
-    const ancho = W - PADL;
-    const paso = ancho/_serieMes.length, an = Math.min(paso*0.55, 22), _fsL = paso >= 30 ? 9.5 : 8.5, _decL = paso >= 34 ? 2 : 1;
-    const N = 4, esc = v => PADT + alto - ((v - piso) / ((max - piso) || 1)) * alto;
-    /* Los decimales se deciden por el PASO entre lineas, no por el valor: con
-       un rango de 3M sobre 127M, redondear a millon entero repetia "$126M" dos
-       veces seguidas y el eje no servia para nada. */
-    const _sep = (max - piso) / N;
-    const _dec = _sep >= 5e6 ? 0 : _sep >= 5e5 ? 1 : 2;
-    const _k = v => { const a = Math.abs(v);
-      if (a >= 1e6) return '$' + (v/1e6).toFixed(_dec) + 'M';
-      if (a >= 1e3) return '$' + (v/1e3).toFixed(_sep >= 5e3 ? 0 : 1) + 'k';
-      return '$' + Math.round(v); };
-    let out = '';
-    for (let i = 0; i <= N; i++) {
-      const v = piso + (max - piso) * (i/N), y = esc(v);
-      out += `<line x1="${PADL}" y1="${y.toFixed(1)}" x2="${W}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" ${i?'stroke-dasharray="3 3"':''}/>`;
-      out += `<text x="${PADL-8}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--text3,#888)">${_k(v)}</text>`;
-    }
-    _serieMes.forEach((it,i) => {
-      const cx = PADL + paso*i + paso/2;
-      const y = esc(it.v), h = Math.max(PADT + alto - y, 2);
-      const esUlt = i === _serieMes.length-1;
-      out += `<rect x="${(cx-an/2).toFixed(1)}" y="${y.toFixed(1)}" width="${an.toFixed(1)}" height="${h.toFixed(1)}" fill="${esUlt?'#a87316':'#d8c49a'}" rx="2"/>`;
-      out += `<text x="${cx.toFixed(1)}" y="${(H-6).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--text3,#888)" ${esUlt?'font-weight="700"':''}>${it.lbl}</text>`;
-      out += `<text x="${cx.toFixed(1)}" y="${(y-4).toFixed(1)}" text-anchor="middle" font-size="${_fsL.toFixed(1)}" fill="${esUlt?'#7a5410':'#555'}" font-weight="${esUlt?700:500}">$${(it.v/1e6).toFixed(_decL).replace('.',',')}M</text>`;
-    });
-    return `<div class="card no-corta" style="margin:0">
-      <div class="section-title" style="margin-bottom:8px">Patrimonio mes a mes · ${anio}</div>
-      <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">${out}</svg>
-    </div>`;
-  })();
+  const _barrasMes = _svgBarrasMes(_serieMes, 'Patrimonio mes a mes · ' + anio);   // v277 — función común
+
 
   const TIPOS = [
     // v248 — una compra del mes es variación de propiedades / autos (entra desde el mes de la compra)
@@ -12917,16 +12877,15 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
                          .sort((a,b) => (a.p.nro||9999) - (b.p.nro||9999));
   const _cR = r => Math.abs(r)<0.5 ? '<span style="color:var(--text3)">—</span>' : `<span style="color:var(--esp)">+${$m(r)}</span>`;
   const _cG = g => Math.abs(g)<0.5 ? '<span style="color:var(--text3)">—</span>' : `<span style="color:var(--usa)">−${$m(g)}</span>`;
+  /* v277 — sin la columna Valor (Timoteo, 09/12): el valor de las propiedades está en "Por tipo de activo" */
   const _filaProp = ({p,v,r,g,n}) => `<tr>
       <td style="font-weight:600">${p.nombre||'—'}</td>
       <td class="num" style="color:var(--text3)">${p.pais||'—'}</td>
-      <td class="num">${$m(v)}</td>
       <td class="num">${_cR(r)}</td>
       <td class="num">${_cG(g)}</td>
       <td class="num" style="color:${Math.abs(n)<0.5?'var(--text3)':col(n)}">${_dash(n)}</td></tr>`;
   const _sub = (lbl, v, r, g, n, css) => `<tr style="${css}">
       <td colspan="2">${lbl}</td>
-      <td class="num">${$m(v)}</td>
       <td class="num">${_cR(r)}</td>
       <td class="num">${_cG(g)}</td>
       <td class="num" style="color:${Math.abs(n)<0.5?'var(--text3)':col(n)}">${_dash(n)}</td></tr>`;
@@ -12935,8 +12894,8 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   const _sumR = a => a.reduce((s,x)=>s+x.r,0), _sumG = a => a.reduce((s,x)=>s+x.g,0);
   const _subG = (lbl, a, css) => _sub(lbl, _sumV(a), _sumR(a), _sumG(a), _sumN(a), css);
   const filasProps = !_propsOrd.length ? [] : [
-    ..._gR.length ? [_fGrupo('De renta', 6), ..._gR.map(_filaProp), _subG('Subtotal de renta', _gR, _BG_SUB)] : [],
-    ..._gN.length ? [_fGrupo('No renta', 6), ..._gN.map(_filaProp), _subG('Subtotal no renta', _gN, _BG_SUB)] : [],
+    ..._gR.length ? [_fGrupo('De renta', 5), ..._gR.map(_filaProp), _subG('Subtotal de renta', _gR, _BG_SUB)] : [],
+    ..._gN.length ? [_fGrupo('No renta', 5), ..._gN.map(_filaProp), _subG('Subtotal no renta', _gN, _BG_SUB)] : [],
     _subG('Total propiedades', _propsOrd, _BG_TOT),
   ];
 
@@ -13468,16 +13427,16 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     if (x.det) {   // v245 — con linkeo vigente: el detalle de todo lo cobrado y pagado (ver etapa D)
       const ks = Object.keys(x.det).filter(k => x.det[k].cobro > 0.5 || x.det[k].pago > 0.5);
       return ks.map(k => ({ nom:k, ...x.det[k] })).sort((a,b) => (b.cobro+b.pago) - (a.cobro+a.pago))
-        .map(d => _subFila(d.nom, { 5: d.cobro>0.5 ? `<span style="color:var(--esp)">+${$m(d.cobro)}</span>` : '',
-                                     6: d.pago>0.5 ? `<span style="color:var(--usa)">−${$m(d.pago)}</span>` : '' }, nCols)).join('');
+        .map(d => _subFila(d.nom, { 4: d.cobro>0.5 ? `<span style="color:var(--esp)">+${$m(d.cobro)}</span>` : '',   // v277 — columnas 4 y 5: Cobrado y Pagado
+                                     5: d.pago>0.5 ? `<span style="color:var(--usa)">−${$m(d.pago)}</span>` : '' }, nCols)).join('');
     }
     const ids = Object.keys(x.lk).filter(id => x.lk[id].cobro > 0.5 || x.lk[id].pago > 0.5);
     if (!ids.length) return '';
     return ids
       .map(id => ({ nom:(_propById[id]||{}).nombre||'—', ...x.lk[id] }))
       .sort((a,b) => (b.cobro+b.pago) - (a.cobro+a.pago))
-      .map(d => _subFila(d.nom, { 5: d.cobro>0.5 ? `<span style="color:var(--esp)">+${$m(d.cobro)}</span>` : '',
-                                   6: d.pago>0.5 ? `<span style="color:var(--usa)">−${$m(d.pago)}</span>` : '' }, nCols)).join('');
+      .map(d => _subFila(d.nom, { 4: d.cobro>0.5 ? `<span style="color:var(--esp)">+${$m(d.cobro)}</span>` : '',
+                                   5: d.pago>0.5 ? `<span style="color:var(--usa)">−${$m(d.pago)}</span>` : '' }, nCols)).join('');
   };
   // Cuentas de inversion: bajo cada cuenta, los aportes y retiros del mes, debajo de "Aportes netos".
   const _detCap = (x, nCols) => {
@@ -13569,14 +13528,14 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const ta = _bDat.reduce((s,x)=>s+x.a,0)     - _bDat.reduce((s,x)=>s+x.credA,0);
     const tcash = _bDat.reduce((s,x)=>s+x.c,0), tc = _bDat.reduce((s,x)=>s+x.cred,0);
     return `<div class="table-wrap" style="margin-top:12px"><table class="tbl-compacta" style="table-layout:fixed">
-      <colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:12.5%"><col style="width:37.5%"></colgroup>
+      ${esMensual ? '<colgroup><col style="width:46%"><col style="width:18%"><col style="width:18%"><col style="width:18%"></colgroup>' : '<colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:12.5%"><col style="width:37.5%"></colgroup>'}
       <tbody>
         <tr style="${_BG_TOT}">
           <td>TOTAL BANCOS</td>
           <td class="num">${$m(ta)}</td>
           <td class="num">${$m(tcash - tc)}</td>
           <td class="num">${sg(tcash - tc - ta)}${$m(Math.abs(tcash - tc - ta))}</td>
-          <td></td></tr>
+          ${esMensual ? '' : '<td></td>'}</tr>
         ${tc > 0.5 ? `<tr><td colspan="5" style="padding:5px 10px;font-size:11px;color:var(--text3);border:0">
           Cash ${$m(tcash)} menos ${$m(tc)} de crédito utilizado. Los subtotales de arriba suman
           sólo el cash: el crédito es deuda y se descuenta una sola vez, acá.</td></tr>` : ''}
@@ -13610,6 +13569,34 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
           <b>Por qué ${vT >= 0 ? 'subió' : 'bajó'} ${$m(Math.abs(vT))}:</b> ${partes.map(p => F(p[0]) + ' de ' + p[1]).join(', ')}.
           ${big.length ? `<br><span style="color:var(--text3)">Movimientos principales:</span> ${big.map(r => `${$m(Math.abs(r.monto_usd))} de ${_nm(r, r.banco_origen_id, r.origen_externo)} a ${_nm(r, r.banco_destino_id, r.destino_externo)}${r.concepto ? ` (${r.concepto})` : ''}`).join(' · ')}.` : ''}</p>`; })()}`;
   })();
+  /* v277 — EN EL MENSUAL, CUADROS DE SALDOS (Timoteo, 09/12: "algo más simple, más de saldos").
+     Inversión: cierre anterior · cierre del mes · aportes y retiros · resultado · %, que se lee
+     cierre anterior + aportes y retiros + resultado = cierre. El saldo al 1/1, los aportes del año y el rendimiento del año
+     quedan para el trimestral y el anual.
+     Operativas: cierre anterior · cierre · variación, en un solo cuadro con subtotal por país; lo cobrado, lo pagado y el
+     gasto familiar por cuenta también quedan para el trimestral (el gasto familiar del mes ya está en la página 1). */
+  const _colsInvM = [
+    { val:x=>{ const v=x.ap-x.re; return Math.abs(v)<0.5?'—':_dash(v); }, css:x=>{ const v=x.ap-x.re; return 'color:'+(Math.abs(v)<0.5?'var(--text3)':col(v)); },
+      tot:g=>_dash(g.reduce((s,x)=>s+x.ap-x.re,0)), sgn:g=>g.reduce((s,x)=>s+x.ap-x.re,0) },
+    _colsInv[0], _colsInv[1] ];
+  const _cuentasM = (!_oper.length && !_inv.length) ? '' : `
+    ${_inv.length ? `<div class="card" style="margin-bottom:12px">
+      <div class="section-title" style="margin-bottom:10px">Cuentas de banco · inversión</div>
+      <div class="table-wrap"><table class="tbl-compacta" style="table-layout:fixed">
+        <colgroup><col style="width:28%"><col style="width:15%"><col style="width:15%"><col style="width:15%"><col style="width:15%"><col style="width:12%"></colgroup>
+        <thead><tr>${['Cuenta', _hdrPrev, _hdrCie, 'Aportes y retiros', 'Resultado del mes', '%'].map((h,i)=>`<th${i?' class="num"':''}>${h}</th>`).join('')}</tr></thead>
+        <tbody>${_tablaCuentas(_inv, _colsInvM, null, true, [], true).join('')}</tbody>
+      </table></div>
+      ${_oper.length ? '' : _totBancos}
+      <p class="nota-pie" style="font-size:11px;color:var(--text3);margin:8px 0 0">Cierre anterior + aportes y retiros + resultado = cierre del mes. El resultado no cuenta aportes ni retiros; el % es sobre el capital promedio del mes. Lo acumulado en el año está en el trimestral.</p>
+    </div>` : ''}
+    <!--OPER-->${_oper.length ? `<div class="card" style="margin-bottom:12px">
+      <div class="section-title" style="margin-bottom:10px">Cuentas de banco · operativas</div>
+      <div class="table-wrap"><table class="tbl-compacta" style="table-layout:fixed">
+        <colgroup><col style="width:46%"><col style="width:18%"><col style="width:18%"><col style="width:18%"></colgroup>
+        <thead><tr>${['Cuenta', _hdrPrev, _hdrCie, 'Variación del mes'].map((h,i)=>`<th${i?' class="num"':''}>${h}</th>`).join('')}</tr></thead>
+        <tbody>${_tablaCuentas(_oper, [_colsOper[0]], null, false, [], true).join('').replace(/<td>Total<\/td>/g, '<td>Total operativas</td>')}</tbody></table></div>
+      ${_totBancos}</div>` : ''}`;
   const _cuentasHTML = (!_oper.length && !_inv.length) ? '' : `
     ${_inv.length ? `<div class="card" style="margin-bottom:16px">
       <div class="section-title" style="margin-bottom:12px">Cuentas de banco · inversión</div>
@@ -13741,8 +13728,8 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
 
   // El detalle arranca en pagina nueva: la primera hoja queda con la foto del mes.
   const detalleHTML = [
-    _tabla(`Propiedades · ${_propsOrd.length}`, ['Propiedad','País','Valor','Renta','Gastos e impuestos','Renta neta del mes'], filasProps,
-           `Renta, gastos e impuestos son del ${esMensual ? 'mes' : 'período'}. El valor es la tasación de enero de ${anio} (las propiedades se tasan a principio de cada año).`, 'pgbreak'),
+    _tabla(`Propiedades · ${_propsOrd.length}`, ['Propiedad','País','Renta','Gastos e impuestos','Renta neta del mes'], filasProps,
+           `Renta, gastos e impuestos son del ${esMensual ? 'mes' : 'período'}.`, 'pgbreak'),
     _cuentasHTML,
     _edHTML,   // v202 — etapa D
     _peHTML,   // v187 — con break-inside:avoid en .card ya no se parte al medio
@@ -13815,8 +13802,8 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   /* v261 — DETALLE DEL MENSUAL EN APAISADO: propiedades + inversión lado a lado; operativas a todo el ancho; movimientos
      relevantes + PE del mes + autos. PE: sólo lo que se movió en el mes y de dónde salen los números de la página 1. */
   const _mkOp = '<!--OPER-->';
-  const _cIdx = _cuentasHTML.indexOf(_mkOp);
-  const _invH = _cIdx >= 0 ? _cuentasHTML.slice(0, _cIdx) : _cuentasHTML, _opH = _cIdx >= 0 ? _cuentasHTML.slice(_cIdx) : '';
+  const _cIdx = _cuentasM.indexOf(_mkOp);   // v277 — en el mensual, los cuadros de saldos
+  const _invH = _cIdx >= 0 ? _cuentasM.slice(0, _cIdx) : _cuentasM, _opH = _cIdx >= 0 ? _cuentasM.slice(_cIdx) : '';
   const _peMov = (() => { const rows = []; let resTot = 0;
     pe.forEach(p => { const sh = share(p); const ms = ((window._peMovsByPe || {})[p.id] || []).filter(m => +m.anio === anio && +m.mes >= m1 && +m.mes <= m2);
       const t = peTipoDe(p); let enRes = 0;
@@ -13832,16 +13819,15 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       const qu = [ap > 0.5 ? 'aporte ' + $m(ap) : '', co > 0.5 ? 'cobro ' + $m(co) : '', cierra ? (p.incobrable ? 'baja (incobrable)' : 'terminó' + (p.traspaso_a ? ' → ' + p.traspaso_a : '')) : ''].filter(Boolean).join(' · ');
       resTot += enRes;
       rows.push({ n: p.nombre, t, qu: _sinMov ? 'sin movimientos' : qu, sinMov: _sinMov, enRes, v0: (c0 ? c0.tenencia : 0) * sh, v1: (c1 ? c1.tenencia : 0) * sh, rec: c1 && t === 'prestamo' ? Math.max(0, (c1.aportado - c1.distribuido)) * sh : null }); });
-    rows.sort((a, b) => (b.sinMov ? 1 : 0) - (a.sinMov ? 1 : 0) || b.v1 - a.v1);
+    rows.sort((a, b) => (a.sinMov ? 1 : 0) - (b.sinMov ? 1 : 0) || b.v1 - a.v1);   // v277 — primero lo que se movió
     return { rows, resTot }; })();
   const _peV0 = _peAt(m1 - 1), _peV1 = _peAt(m2);
   const _peMesHTML = `<div class="card no-corta" style="margin-bottom:12px">
       <div class="section-title" style="margin-bottom:8px">Private equity · ${label}</div>
-      ${_peMov.rows.length ? `<table class="tbl-compacta"><thead><tr><th>Posición</th><th>Qué pasó</th><th class="num">En el resultado</th><th class="num">Valor antes</th><th class="num">Valor después</th></tr></thead><tbody>
+      ${_peMov.rows.length ? `<table class="tbl-compacta"><thead><tr><th>Posición</th><th>Qué pasó</th><th class="num">En el resultado</th></tr></thead><tbody>
         ${_peMov.rows.map(r => `<tr><td style="font-weight:600">${r.n}<div style="font-size:9.5px;color:var(--text3);font-weight:400">${(PE_TIPOS[r.t] || {}).lbl || r.t}</div></td><td style="font-size:10.5px${r.sinMov ? ';color:var(--text3)' : ''}">${r.qu || '—'}</td>
-          <td class="num" style="color:${Math.abs(r.enRes) < 0.5 ? 'var(--text3)' : col(r.enRes)}">${Math.abs(r.enRes) < 0.5 ? '—' : sg(r.enRes) + $m(Math.abs(r.enRes))}</td>
-          <td class="num">${$m(r.v0)}</td><td class="num">${$m(r.v1)}</td></tr>`).join('')}
-        <tr style="${OFF_TOT_CSS}"><td colspan="2">Total del mes</td><td class="num">${sg(_peMov.resTot)}${$m(Math.abs(_peMov.resTot))}</td><td class="num">${$m(_peV0)}</td><td class="num">${$m(_peV1)}</td></tr>
+          <td class="num" style="color:${Math.abs(r.enRes) < 0.5 ? 'var(--text3)' : col(r.enRes)}">${Math.abs(r.enRes) < 0.5 ? '—' : sg(r.enRes) + $m(Math.abs(r.enRes))}</td></tr>`).join('')}
+        <tr style="${OFF_TOT_CSS}"><td colspan="2">Total del mes</td><td class="num">${sg(_peMov.resTot)}${$m(Math.abs(_peMov.resTot))}</td></tr>
       </tbody></table>` : '<p style="font-size:11.5px;color:var(--text3)">Sin movimientos de private equity en el mes.</p>'}
       <p style="font-size:10.5px;color:var(--text3);margin:6px 0 0">"En el resultado" es lo que suma al resultado del mes (página 1): en préstamos sólo lo cobrado por encima del capital, o la pérdida al darlo de baja. El PE del patrimonio pasó de ${$m(_peV0)} a ${$m(_peV1)} (${sg(_peV1 - _peV0)}${$m(Math.abs(_peV1 - _peV0))}): baja con cada devolución de capital (la plata pasa a los bancos) y con las bajas; sube con los aportes.</p>
     </div>`;
@@ -13858,15 +13844,18 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       <table class="tbl-compacta"><thead><tr><th>Línea</th><th class="num">${_hdrPrev}</th><th class="num">${_hdrCie}</th><th class="num">Variación</th><th class="num">Tasa</th></tr></thead><tbody>
       ${ls.map(l => `<tr><td>Crédito ${l.n}</td><td class="num">−${$m(l.a)}</td><td class="num">−${$m(l.c)}</td><td class="num" style="color:${Math.abs(l.a - l.c) < 0.5 ? 'var(--text3)' : col(l.a - l.c)}">${Math.abs(l.a - l.c) < 0.5 ? '—' : sg(l.a - l.c) + $m(Math.abs(l.a - l.c))}</td><td class="num">${_crTasa(l.b)}</td></tr>`).join('')}
       </tbody></table></div>`; })();
-  const _detalle2 = `
+  // v277 — función: las tarjetas se leen después. Los movimientos relevantes van fuera de la grilla (cada cuenta es su
+  // propio cuadro y el corte de hoja cae entre cuentas); PE y tarjetas, lado a lado.
+  const _detalle2F = () => `
     <div style="display:grid;grid-template-columns:0.85fr 1.15fr;gap:10px;align-items:start">
-      <div>${_tabla(`Propiedades · ${_propsOrd.length}`, ['Propiedad','País','Valor','Renta','Gastos e impuestos','Renta neta del mes'], filasProps, `Renta, gastos e impuestos del mes. El valor es la tasación de enero de ${anio}.`)}</div>
+      <div>${_tabla(`Propiedades · ${_propsOrd.length}`, ['Propiedad','País','Renta','Gastos e impuestos','Renta neta del mes'], filasProps, `Renta, gastos e impuestos del mes. El valor de las propiedades (tasación de enero de ${anio}) está en la página 1.`)}</div>
       <div>${_invH}</div>
     </div>
     ${_opH}
+    ${_edHTML ? `<div class="pgbreak">${_edHTML}</div>` : ''}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start">
-      <div>${_edHTML || ''}</div>
       <div>${_peMesHTML}</div>
+      <div>${_tarjHTML || ''}</div>
     </div>`;
   const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR;   // v276 — VENR: autos entregados
   window._ultMensual = { tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
@@ -13903,6 +13892,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const ili = patTotal - inm - prest; return { inm, prest, ili }; })();
   window._ultMensual.liq = _liq;
   window._ultMensual.ctas = _bDat.filter(x => x.b.es_operativa === true).map(x => ({ n: x.b.nombre, a: x.a, c: x.c, cred: x.cred, credA: x.credA, cobro: x.cobro, pago: x.pago, ap: x.ap, re: x.re, per: x.personales }));
+  window._ultMensual.cuentasPer = _cuentasHTML; window._ultMensual.barrasMes = _barrasMes;   // v277 — para el trimestral y el anual
   if (periodoTxt === '_pu') return;   // v261 — corrida interna del semestral/anual: ya están los números del puente
   // gasto familiar acumulado del año: misma cuenta, mes por mes no está guardado → se muestra "a calcular" si no es enero
   const _pctP = v => patTotal ? (v / patTotal * 100).toFixed(1).replace('.', ',') + '%' : '—';
@@ -13965,6 +13955,38 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         <tfoot><tr style="${OFF_TOT_CSS}"><td>Total</td><td class="num">${$m(tot)}</td><td class="num">100%</td>${conVar ? `<td class="num">${patPrev ? sg(varMes) + $m(Math.abs(varMes)) : '—'}</td>` : ''}</tr></tfoot></table>
       ${donut(items, 96)}</div>
     </div>`;
+  /* v277 — TARJETAS POR EXTENSIÓN (Timoteo, 09/12). Las tarjetas que paga alguna cuenta del cliente, con el consumo de cada
+     plástico (quién la usa) en el mes y en el año. El pago del resumen sale de esa cuenta y es gasto familiar, salvo lo que
+     una regla de linkeo asigna a un activo. */
+  let _tarjHTML = '';
+  try {
+    const _bIds = new Set(bancos.map(b => b.id)), _bNomT = {}; bancos.forEach(b => _bNomT[b.id] = b.nombre);
+    const [_tjR, _mtR] = await Promise.all([sb.from('tarjetas').select('*'), sb.from('movimientos_tarjetas').select('tarjeta_id,mes,total_usd').eq('anio', anio).lte('mes', m2).limit(5000)]);
+    const _mis = ((_tjR && _tjR.data) || []).filter(t => t.cuenta_banco_id && _bIds.has(t.cuenta_banco_id));
+    const _ac = {}; ((_mtR && _mtR.data) || []).forEach(m => { const a = _ac[m.tarjeta_id] = _ac[m.tarjeta_id] || { mes: 0, anio: 0 }; const v = Number(m.total_usd) || 0; a.anio += v; if (m.mes === m2) a.mes += v; });
+    const _gr = {};
+    _mis.forEach(t => { const a = _ac[t.id]; if (!a || (Math.abs(a.anio) < 0.5 && Math.abs(a.mes) < 0.5)) return;
+      const k = String(t.tarjeta || '—').toUpperCase() + ' · paga ' + (_bNomT[t.cuenta_banco_id] || 'otra cuenta');
+      (_gr[k] = _gr[k] || []).push({ n: (t.cliente || '—') + (t.numero ? ' ···' + t.numero : ''), mes: a.mes, anio: a.anio }); });
+    const _ks = Object.keys(_gr).sort((a, b) => _gr[b].reduce((s, x) => s + x.mes, 0) - _gr[a].reduce((s, x) => s + x.mes, 0));
+    if (_ks.length) {
+      const _c = v => Math.abs(v) < 0.5 ? '<span style="color:var(--text3)">—</span>' : $m(v);
+      let tM = 0, tA = 0; const fil = [];
+      _ks.forEach(k => { const g = _gr[k].sort((a, b) => b.mes - a.mes || b.anio - a.anio), sM = g.reduce((s, x) => s + x.mes, 0), sA = g.reduce((s, x) => s + x.anio, 0); tM += sM; tA += sA;
+        fil.push(_fGrupo(k, 3)); g.forEach(x => fil.push(`<tr><td style="padding-left:14px">${x.n}</td><td class="num">${_c(x.mes)}</td><td class="num" style="color:var(--text3)">${_c(x.anio)}</td></tr>`));
+        if (g.length > 1) fil.push(`<tr style="${_BG_SUB}"><td>Subtotal</td><td class="num">${_c(sM)}</td><td class="num">${_c(sA)}</td></tr>`); });
+      fil.push(`<tr style="${OFF_TOT_CSS}"><td>Total tarjetas</td><td class="num">${_c(tM)}</td><td class="num">${_c(tA)}</td></tr>`);
+      _tarjHTML = `<div class="card no-corta" style="margin-bottom:12px"><div class="section-title" style="margin-bottom:8px">Tarjetas · consumo por extensión</div>
+        <table class="tbl-compacta" style="table-layout:fixed"><colgroup><col style="width:52%"><col style="width:24%"><col style="width:24%"></colgroup>
+        <thead><tr><th>Tarjeta · extensión</th><th class="num">${MESNOM[m2]}</th><th class="num">Acumulado ${anio}</th></tr></thead><tbody>${fil.join('')}</tbody></table>
+        <p style="font-size:10.5px;color:var(--text3);margin:6px 0 0">Consumo del resumen de cada plástico. El pago sale de la cuenta indicada y es parte del gasto familiar, salvo lo que paga un activo.</p></div>`;
+    }
+  } catch (e) { console.warn('tarjetas:', e.message); }
+
+  /* v277 — MENSUAL MÁS SIMPLE (Timoteo, 09/12). Hoja 1: KPIs · puente del mes · por tipo de activo y el mes en breve ·
+     lo que entró y salió y el gasto familiar. Fuera del mensual: liquidez (va al trimestral), por país y patrimonio mes a mes
+     (el trimestral lo tiene). Después: propiedades e inversión · operativas · movimientos relevantes, PE y tarjetas ·
+     al final deuda y autos. */
   cont.innerHTML = `${_avisoAnioCerrado(anio, bancosR.data)}${_revHTML()}
     <style>.m1 .tbl-compacta td{font-size:12.5px;padding:3.5px 7px}.m1 .tbl-compacta th{font-size:10px;padding:3px 7px}.m1 .section-title{font-size:14px}.m1 p{font-size:11px!important}</style>
     <div class="hoja-fija m1">
@@ -13975,29 +13997,23 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       ${kpi('Rendimiento inversiones', _rPer == null ? '—' : _pct(_rPer), (_rendTot >= 0 ? '+' : '−') + $m(Math.abs(_rendTot)) + ' en el mes' + (_rYTD != null && m2 > 1 ? ' · ' + _pct(_rYTD) + ' en el año' : ''), _rPer == null ? '' : col(_rPer))}
       ${kpi('Gasto familiar del mes', '−' + $m(GF), _gfAnio != null ? '−' + $m(_gfAnio) + ' en ' + anio : '', 'var(--usa)')}
     </div>
-    <div style="display:grid;grid-template-columns:0.9fr 1.25fr 0.95fr;gap:10px;align-items:stretch;margin-bottom:10px">
-      ${_barrasMes}
-      ${_cardTorta('Por tipo de activo', filasTipo, TIPOS, patTotal, true)}
-      ${_cardTorta('Por país', filasPais, PAISES, patTotal, false)}
-    </div>
-    <div style="display:grid;grid-template-columns:1.15fr 1fr 0.95fr;gap:10px;align-items:start">
-      <div style="margin:0">${_resM.html.replace('margin-bottom:12px', 'margin:0')}</div>
-      ${_liqHTML}
-      ${_gfHTML}
-    </div>
-    </div>
-
-    <div class="pgbreak m1" style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px;align-items:start;margin-bottom:12px">
+    <div style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:10px;align-items:start">
       ${_puenteHTML}
       <div>
-      <div class="card no-corta" style="margin:0 0 10px">
-        <div class="section-title" style="margin-bottom:8px">El mes en breve</div>
-        ${_breve.map(f => `<p style="margin:3px 0 6px;font-size:12px;line-height:1.45">• ${f}</p>`).join('')}
+        ${_cardTorta('Por tipo de activo', filasTipo, TIPOS, patTotal, true)}
+        <div class="card no-corta" style="margin:10px 0 0">
+          <div class="section-title" style="margin-bottom:8px">El mes en breve</div>
+          ${_breve.map(f => `<p style="margin:3px 0 6px;font-size:12px;line-height:1.45">• ${f}</p>`).join('')}
+        </div>
       </div>
-      ${_deudaHTML}${_autosHTML}
+      <div>
+        <div style="margin:0 0 10px">${_resM.html.replace('margin-bottom:12px', 'margin:0')}</div>
+        ${_gfHTML}
       </div>
     </div>
-    ${_detalle2.replace('<div class="pgbreak" style="display:grid;grid-template-columns:0.85fr 1.15fr', '<div style="display:grid;grid-template-columns:0.85fr 1.15fr')}
+    </div>
+    <div class="pgbreak">${_detalle2F()}</div>
+    ${(_deudaHTML || _autosHTML) ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${_deudaHTML}</div><div>${_autosHTML}</div></div>` : ''}
     ${_fuentesHTML(anio, m2)}`;
 }
 
@@ -14078,8 +14094,14 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
     try { for (let m = M1; m <= M2; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_pu'); const u = window._ultMensual || {};
         out.mes[m] = u.GF || 0; out.tot += u.GF || 0; (u.gfCtas || []).forEach(x => { if (x.v > 0) _c[x.n] = (_c[x.n] || 0) + x.v; });
         _PUM.push({ m, prev: u.patPrev || 0, fin: u.patTotal || 0, res: u.RES || 0, ot: u.OT || 0, comp: u.COMP || 0, pag: u.PAGOS || 0, cap: (u.CAP || 0) + (u.TRA || 0), gf: u.GF || 0, cred: u.CRED || 0, resid: u.RESID || 0,
-          ven: u.VENR || 0, venI: u.venItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); }
+          ven: u.VENR || 0, venI: u.venItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); out.barras = u.barrasMes || out.barras; }
       if (_YTD) for (let m = 1; m < M1; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_gf'); const u = window._ultMensual || {}; out.ant[m] = u.GF || 0; out.totAnt += u.GF || 0; }
+      /* v277 — el patrimonio mes a mes (del último mes) y los cuadros de bancos del período entero (Timoteo, 09/12: cobrado,
+         pagado, gasto familiar por cuenta, saldo al 1/1 y rendimiento del año salen del mensual y van acá). La corrida del
+         período no agrega avisos a "Para revisar" (ya los dieron los meses). */
+      { const _acc = window._revAcc, _um = window._ultMensual; window._revAcc = null;
+        try { await generarReportePeriodo(tit, ANIO, M1, M2, '', '_pu'); out.ctasPer = (window._ultMensual && window._ultMensual.cuentasPer) || ''; } catch (e) { console.warn('bancos del período:', e.message); }
+        window._revAcc = _acc; window._ultMensual = _um; }
       out.ctas = Object.entries(_c).map(([n, v]) => ({ n, v })).sort((a, b) => b.v - a.v);
     } catch (e) { console.warn('gasto familiar:', e.message); }
     window._repTitulo = PER_LBL; cont.innerHTML = '<div class="loader"><div class="spinner"></div></div>'; return out; })();
@@ -14904,12 +14926,12 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
     </div>
     </div>
     <div class="hoja-fija rep-ini pgbreak">
-    ${_TRIM ? '' : `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:stretch;margin-bottom:12px">
-      <div class="card" style="margin:0"><div class="section-title" style="margin-bottom:8px">Evolución patrimonial</div><div style="height:185px"><canvas id="rep-ch-evol"></canvas></div></div>
-      <div class="card" style="margin:0"><div class="section-title" style="margin-bottom:8px">Composición por activo</div><div style="height:185px"><canvas id="rep-ch-comp"></canvas></div></div>
-    </div>`}
-    <div style="display:grid;grid-template-columns:${_TRIM ? '1fr' : '1fr 1fr'};gap:12px;align-items:stretch;margin-bottom:12px">
-      <div class="card" style="margin:0"><div class="section-title" style="margin-bottom:8px">Evolución bancos · ${_TRIM ? 'en el año' : PER_NOMBRE}</div><div style="height:175px"><canvas id="rep-ch-bancos"></canvas></div></div>
+    ${/* v277 — sin gráficos de lienzo (salían vacíos en el PDF): patrimonio y bancos mes a mes en SVG, lado a lado */''}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:stretch;margin-bottom:12px">
+      ${_GFP.barras || ''}
+      ${(bancosMensual && bancosMensual.length > 1) ? _svgBarrasMes(bancosMensual.map(d => ({ lbl: d.lbl, v: d.total })), 'Bancos mes a mes · ' + (_TRIM ? ANIO : PER_NOMBRE), ['#1f7a4d', '#a9d6bb']) : ''}
+    </div>
+    <div>
     ${_TRIM ? '' : `<div class="card" style="margin:0">
       <div class="section-title" style="font-size:14px;margin-bottom:12px">Patrimonio histórico y composición</div>
       <div class="table-wrap"><table class="tbl-compacta">
@@ -15179,7 +15201,9 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         <p style="color:var(--text3);font-size:10px;margin-top:6px">Lo anterior al período va en un solo renglón; el período, un renglón por mes, del más reciente al más viejo. El total de abajo es sólo el ${PER_NOMBRE} y no cuenta los traspasos entre cuentas propias.</p>
       </div>`;
       // v248 — "desde el inicio de los registros" se unió con "saldo al cierre de cada año" (Timoteo, 26/10): queda una sola tabla.
-      return `<div class="rep-h2 pgbreak">Bancos</div><div style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:12px;align-items:start"><div>${cInv}</div><div>${cOp}</div></div>${ES_ANUAL ? cAnios.replace('<div class="card"', '<div class="card anexo-mv"') : ''}${cAp}`; })()}
+      /* v277 — los cuadros de bancos del período salen del mismo motor que el mensual, con todas las columnas que el mensual ya
+         no tiene (saldo al 1/1, aportes del año, rendimiento del período y del año; cobrado, pagado y gasto familiar por cuenta). */
+      return `${_GFP.ctasPer ? `<div class="pgbreak">${_GFP.ctasPer}</div>` : `<div class="rep-h2 pgbreak">Bancos</div><div style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:12px;align-items:start"><div>${cInv}</div><div>${cOp}</div></div>`}${ES_ANUAL ? cAnios.replace('<div class="card"', '<div class="card anexo-mv"') : ''}${cAp}`; })()}
 
     ${/* v261 — PE DEL PERÍODO (Timoteo, 03/11): "valor hoy" pasa a "capital a recuperar"; columna de ganancia económica (si
          hubo ganancia) y de resultado del período; sin gráfico de barras (repetía la tabla); las terminadas, sólo las del período. */''}
@@ -16729,8 +16753,67 @@ async function editarValorProp(id, nombre, valorActual) {
    normaliza el texto: el signo va antes del símbolo y es el menos tipográfico (−$1,234; nunca $-1,234 ni -$1,234), un cero
    no lleva signo, y los porcentajes van con coma decimal y sin espacio (−2,1%). En las celdas de números, un importe con
    signo explícito sale verde si es + y rojo si es −, salvo que la celda ya tenga su color. */
+/* v277 — barras mes a mes en SVG (se imprimen; los gráficos de lienzo salían vacíos en el PDF). Sirve para el patrimonio
+   del mensual y, en el trimestral y el anual, para el patrimonio y los bancos mes a mes. serie = [{ lbl, v }]. */
+function _svgBarrasMes(_serieMes, _tituloB, _colB) {
+    if (_serieMes.length < 2) return '';
+    const vs = _serieMes.map(x => x.v);
+    const max = Math.max(...vs), min = Math.min(...vs);
+    /* El piso NO es cero a proposito: dentro del año solo se mueve la caja, y
+       desde cero las doce columnas se verian iguales. Para que igual se entienda
+       cuanto vale cada barra, el eje de la izquierda dice los montos. */
+    const piso = 0;   // v261 — el eje arranca en cero (Timoteo, 03/11) y cada barra lleva su valor arriba
+    // PADT deja aire arriba para que la etiqueta mas alta del eje no se corte.
+    const PADL = 38, PADT = 16, W = 300, H = 158, padB = 18;   // v261 — más angosto: columnas finas y juntas (Timoteo, 04/11)
+    const alto = H - padB - PADT;
+    const ancho = W - PADL;
+    const paso = ancho/_serieMes.length, an = Math.min(paso*0.55, 22), _fsL = paso >= 30 ? 9.5 : 8.5, _decL = paso >= 34 ? 2 : 1;
+    const N = 4, esc = v => PADT + alto - ((v - piso) / ((max - piso) || 1)) * alto;
+    /* Los decimales se deciden por el PASO entre lineas, no por el valor: con
+       un rango de 3M sobre 127M, redondear a millon entero repetia "$126M" dos
+       veces seguidas y el eje no servia para nada. */
+    const _sep = (max - piso) / N;
+    const _dec = _sep >= 5e6 ? 0 : _sep >= 5e5 ? 1 : 2;
+    const _k = v => { const a = Math.abs(v);
+      if (a >= 1e6) return '$' + (v/1e6).toFixed(_dec) + 'M';
+      if (a >= 1e3) return '$' + (v/1e3).toFixed(_sep >= 5e3 ? 0 : 1) + 'k';
+      return '$' + Math.round(v); };
+    let out = '';
+    for (let i = 0; i <= N; i++) {
+      const v = piso + (max - piso) * (i/N), y = esc(v);
+      out += `<line x1="${PADL}" y1="${y.toFixed(1)}" x2="${W}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" ${i?'stroke-dasharray="3 3"':''}/>`;
+      out += `<text x="${PADL-8}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--text3,#888)">${_k(v)}</text>`;
+    }
+    _serieMes.forEach((it,i) => {
+      const cx = PADL + paso*i + paso/2;
+      const y = esc(it.v), h = Math.max(PADT + alto - y, 2);
+      const esUlt = i === _serieMes.length-1;
+      out += `<rect x="${(cx-an/2).toFixed(1)}" y="${y.toFixed(1)}" width="${an.toFixed(1)}" height="${h.toFixed(1)}" fill="${esUlt?(_colB ? _colB[0] : '#a87316'):(_colB ? _colB[1] : '#d8c49a')}" rx="2"/>`;
+      out += `<text x="${cx.toFixed(1)}" y="${(H-6).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--text3,#888)" ${esUlt?'font-weight="700"':''}>${it.lbl}</text>`;
+      out += `<text x="${cx.toFixed(1)}" y="${(y-4).toFixed(1)}" text-anchor="middle" font-size="${_fsL.toFixed(1)}" fill="${esUlt?'#7a5410':'#555'}" font-weight="${esUlt?700:500}">$${(it.v/1e6).toFixed(_decL).replace('.',',')}M</text>`;
+    });
+    return `<div class="card no-corta" style="margin:0">
+      <div class="section-title" style="margin-bottom:8px">${_tituloB}</div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="xMidYMid meet" role="img" style="display:block">${out}</svg>
+    </div>`;
+}
+
+/* v277 — UN SOLO ESTILO DE CUADRO EN TODOS LOS INFORMES (Timoteo, 09/12: "que mantengan la misma sintonía y diseño, un poco
+   más compactos y con letra más grande"). Se aplica al terminar cada informe (mensual, trimestral, anual, patrimonial) y
+   le gana a los estilos viejos de cada uno: celdas de 12,5 px con 3 × 6 px de relleno, encabezados de 10 px en azul, títulos
+   de sección de 13,5 px. Los cuadros chicos de detalle (.rep-mini) quedan chicos. */
+const _REP_UNIF_CSS = `
+  .rep-u.rep-u.rep-u table td{font-size:12.5px!important;padding:3px 6px!important;line-height:1.25!important;}
+  .rep-u.rep-u.rep-u table th{font-size:10px!important;padding:3px 6px!important;line-height:1.2!important;color:var(--navy,#0f2a43)!important;font-weight:700!important;letter-spacing:.2px;}
+  .rep-u.rep-u.rep-u table th{white-space:normal!important;vertical-align:bottom!important;overflow-wrap:anywhere;}
+  .rep-u.rep-u.rep-u table td[style*="padding-left:26px"],.rep-u.rep-u.rep-u table td[style*="padding:2px 6px 2px 26px"]{font-size:11px!important;padding-left:22px!important;}
+  .rep-u.rep-u.rep-u table td span[style*="font-size:9.5px"],.rep-u.rep-u.rep-u table td div[style*="font-size:9.5px"]{font-size:10px!important;}
+  .rep-u.rep-u.rep-u .rep-mini table td,.rep-u.rep-u.rep-u .rep-mini table th{font-size:9px!important;padding:2px 3px!important;}
+  .rep-u.rep-u.rep-u .rep-mini table th{font-size:8px!important;}`;
 function _normRep(root) {
   if (!root) return;
+  if (!root.querySelector('style[data-rep-unif]')) { const st = document.createElement('style'); st.setAttribute('data-rep-unif', '1'); st.textContent = _REP_UNIF_CSS; root.insertBefore(st, root.firstChild); }
+  Array.from(root.children).forEach(ch => { if (ch.tagName !== 'STYLE') ch.classList.add('rep-u'); });
   const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentElement && /^(STYLE|SCRIPT|TEXTAREA|INPUT)$/.test(n.parentElement.tagName)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
   const ns = []; while (w.nextNode()) ns.push(w.currentNode);
   ns.forEach(n => { let t = n.nodeValue, o = t;
@@ -20883,7 +20966,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261204-276';
+const APP_VERSION = '20261209-277';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
