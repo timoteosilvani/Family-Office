@@ -3601,6 +3601,14 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
                 </select>
               </div>
             </div>
+            <!-- v276 — CRÉDITO DE LA CUENTA (Timoteo, 04/12: "especificame dónde cargar lo de los créditos"). Sale en la tabla de
+                 deuda de los informes; mientras la tasa esté vacía, la cuenta figura en "Para revisar" si tiene crédito. -->
+            <div style="font-size:11px;font-weight:600;color:var(--text3);margin:10px 0 4px">Crédito de la cuenta (si tiene)</div>
+            <div class="form-row cols-3">
+              <div><label class="fld">Tasa anual %</label><input class="fld" type="number" step="0.01" id="nc-tasa" placeholder="ej. 3,95"></div>
+              <div><label class="fld">Vence</label><input class="fld" type="date" id="nc-vence"></div>
+              <div><label class="fld">Garantía</label><input class="fld" type="text" id="nc-garantia" placeholder="ej. cartera de la cuenta"></div>
+            </div>
             <p style="font-size:11px;color:var(--text3);line-height:1.5;margin-top:4px">
               La cuenta aparece automáticamente en <b>Información, Carga mensual, Evolución, Aportes, Totales,
               Patrimonio y Dashboard</b> apenas se guarda. El <b>Historial ≤2025</b> es histórico congelado:
@@ -7597,6 +7605,9 @@ function abrirCuentaEdit(id, ev) {
   set('nc-titular',   b ? (b.titular || 'FC') : 'FC');
   set('nc-pais',      b ? (b.pais || 'USA') : 'USA');
   set('nc-operativa', b ? String(b.es_operativa === true) : 'false');
+  set('nc-tasa',      b && b.tasa_credito != null ? b.tasa_credito : '');   // v276 — crédito
+  set('nc-vence',     b && b.vence_credito ? String(b.vence_credito).slice(0, 10) : '');
+  set('nc-garantia',  b ? (b.garantia_credito || '') : '');
   openModal('modal-nueva-cuenta');
 }
 
@@ -7612,6 +7623,10 @@ async function guardarCuentaBanco() {
   if (dup && !confirm(`El N° ${nro} ya lo usa "${dup.nombre}". ¿Guardar igual? (los números se pueden reordenar después)`)) return;
 
   const row = { nro, nombre, titular, pais, es_operativa };
+  { const _v = id => (document.getElementById(id) || {}).value || '';   // v276 — crédito: vacío = sin dato
+    const t = _v('nc-tasa').replace(',', '.'); row.tasa_credito = t.trim() === '' ? null : Number(t);
+    if (row.tasa_credito != null && !(row.tasa_credito >= 0 && row.tasa_credito < 100)) return toast('La tasa va en % anual (ej. 3.95)', 'error');
+    row.vence_credito = _v('nc-vence') || null; row.garantia_credito = _v('nc-garantia').trim() || null; }
   const { error } = _ncId
     ? await sb.from('bancos').update(row).eq('id', _ncId)
     : await sb.from('bancos').insert({ ...row, activo: true });
@@ -7839,6 +7854,31 @@ async function cargarMovBanco() {
 }
 
 let _apBancosNombre = {};
+/* v276 — MES CERRADO (Timoteo, 04/12: "los reportes anuales no se pueden cerrar hasta que esté cargado todo lo de diciembre;
+   noviembre se calcula una vez que esté cargado todo noviembre"). Un mes está CERRADO cuando se marca en Aportes →
+   "Meses cerrados" (tabla aportes_cierre, que antes era sólo de aportes y nunca se había usado). Los informes de un mes,
+   trimestre o año que no está cerrado entero no se generan. Si no hay ningún mes marcado, se toma el último mes con los
+   saldos de bancos cargados (al menos el 60 % de las cuentas del mes con más cuentas): noviembre, con una sola caja, no. */
+let _cierreUlt = null;
+async function ultimoMesCerrado(forzar) {
+  if (_cierreUlt != null && !forzar) return _cierreUlt;
+  let ult = -1;
+  try { const r = await sb.from('aportes_cierre').select('anio,mes');
+    if (r && !r.error && r.data && r.data.length) ult = r.data.reduce((mx, x) => Math.max(mx, x.anio * 12 + x.mes - 1), -1); } catch (e) {}
+  if (ult < 0) {
+    try { const y = new Date().getFullYear();
+      const r = await sb.from('movimientos_bancos').select('anio,mes').gte('anio', y - 1).order('anio', { ascending: false }).order('mes', { ascending: false }).limit(1000);
+      const n = {}; ((r && r.data) || []).forEach(x => { const k = x.anio * 12 + x.mes - 1; n[k] = (n[k] || 0) + 1; });
+      const mx = Math.max(0, ...Object.values(n)); Object.keys(n).forEach(k => { if (n[k] >= 0.6 * mx) ult = Math.max(ult, +k); }); } catch (e) {}
+  }
+  return (_cierreUlt = ult);
+}
+const _mesCerrado = (y, m) => _cierreUlt == null || (y * 12 + m - 1) <= _cierreUlt;
+const _nomMesIdx = i => String(MESNOM[i % 12 + 1]).toLowerCase() + ' ' + Math.floor(i / 12);
+/* v276 — CLIENTE SIN PATRIMONIO DESDE UN AÑO (Timoteo, 04/12: "a partir de que JC dona sus activos, no se debería poder
+   generar un reporte de su patrimonio"). JC donó todo: desde 2026 sus activos figuran a nombre de H, FC, M y MFL. */
+const REP_SIN_PATRIMONIO = { JC: { desde: 2026, txt: 'JC donó sus activos: desde 2026 figuran a nombre de los donatarios (H, FC, M y MFL) y JC no tiene patrimonio propio para informar. Los informes de 2025 y anteriores siguen disponibles.' } };
+const _repBloqueo = (cont, html) => { cont.innerHTML = `<div class="card" style="border-color:var(--gold);font-size:12.5px;line-height:1.5"><b style="color:var(--gold)">No se genera.</b> ${html}</div>`; };
 /* v202 — HASTA QUÉ MES ESTÁN CARGADOS LOS APORTES.
    Un mes sin aportes no se distingue de uno sin cargar, así que el cierre es
    explícito: se marca el mes como cargado (tabla `aportes_cierre`). Regla de
@@ -7858,10 +7898,10 @@ async function apCierreRender() {
   const prox = ult < 0 ? objetivo : ult + 1;
   const col = ult >= objetivo ? 'var(--esp)' : (atrasado ? 'var(--usa)' : 'var(--gold)');
   box.innerHTML = `<div class="card" style="border-color:${col};display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px">
-    <div><div style="font-size:14px;font-weight:600;color:${col}">Aportes cargados hasta: ${ult < 0 ? '— (ningún mes marcado)' : nom(ult)}</div>
+    <div><div style="font-size:14px;font-weight:600;color:${col}">Meses cerrados (todo cargado) hasta: ${ult < 0 ? '— (ningún mes marcado)' : nom(ult)}</div>
       <div style="font-size:11px;color:var(--text3);margin-top:2px">${ult >= objetivo ? 'Al día.'
         : `Falta ${prox < objetivo ? nom(prox) + ' a ' + nom(objetivo) : nom(objetivo)}${atrasado ? ` — vencía el 15/${String(hoy.getMonth() + 1).padStart(2, '0')}` : ` — se carga antes del 15/${String(hoy.getMonth() + 1).padStart(2, '0')}`}.`}
-        Un mes se marca como cargado aunque no haya tenido aportes.</div></div>
+        Un mes se cierra cuando está todo cargado (bancos, aportes, tarjetas y el COMPLETO), aunque no haya tenido aportes. Los informes de un mes sin cerrar no se generan.</div></div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       ${(() => {
         // v204 — se puede marcar de una vez hasta cualquier mes: desde el siguiente al último
@@ -7872,7 +7912,7 @@ async function apCierreRender() {
         return `<select id="ap-cierre-hasta" class="fld" style="width:auto;padding:5px 8px;font-size:12px">
             ${ops.map(i => `<option value="${i}">${nom(i)}</option>`).join('')}</select>
           <button class="btn-primary" style="width:auto;padding:7px 14px;font-size:12px"
-            onclick="apCierreMarcarHasta(${desde}, parseInt(document.getElementById('ap-cierre-hasta').value))">Marcar cargado hasta ese mes</button>`;
+            onclick="apCierreMarcarHasta(${desde}, parseInt(document.getElementById('ap-cierre-hasta').value))">Cerrar hasta ese mes</button>`;
       })()}
       ${ult >= 0 ? `<button class="btn-secondary" style="padding:7px 12px;font-size:11px" title="Desmarcar el último mes" onclick="apCierreDesmarcar(${Math.floor(ult / 12)},${ult % 12 + 1})">Deshacer ${nom(ult)}</button>` : ''}
     </div></div>`;
@@ -7880,22 +7920,22 @@ async function apCierreRender() {
 async function apCierreMarcar(anio, mes) {
   const { error } = await sb.from('aportes_cierre').upsert({ anio, mes }, { onConflict: 'anio,mes' });
   if (error) return toast('Error: ' + error.message, 'error');
-  toast('Aportes de ' + LK_MESNOM[mes - 1] + ' ' + anio + ' marcados como cargados ✓', 'success');
-  apCierreRender();
+  toast(LK_MESNOM[mes - 1] + ' ' + anio + ' cerrado ✓', 'success');
+  _cierreUlt = null; apCierreRender();
 }
 async function apCierreMarcarHasta(desde, hasta) {
   const filas = []; for (let i = desde; i <= hasta; i++) filas.push({ anio: Math.floor(i / 12), mes: i % 12 + 1 });
   if (!filas.length) return;
   const { error } = await sb.from('aportes_cierre').upsert(filas, { onConflict: 'anio,mes' });
   if (error) return toast('Error: ' + error.message, 'error');
-  toast(`Aportes marcados como cargados: ${filas.length} mes${filas.length === 1 ? '' : 'es'} ✓`, 'success');
-  apCierreRender();
+  toast(`Meses cerrados: ${filas.length} ✓`, 'success');
+  _cierreUlt = null; apCierreRender();
 }
 async function apCierreDesmarcar(anio, mes) {
   const { error } = await sb.from('aportes_cierre').delete().match({ anio, mes });
   if (error) return toast('Error: ' + error.message, 'error');
   toast('Desmarcado', 'success');
-  apCierreRender();
+  _cierreUlt = null; apCierreRender();
 }
 
 // v225 — fecha de la base (AAAA-MM-DD) a DD/MM/AAAA
@@ -9490,6 +9530,10 @@ function patHistTit(tit, y) {
 }
 
 async function renderRepCliente() {
+  await _renderRepCliente0();   // v276 — al terminar, formato uniforme
+  _normRep(document.getElementById('rc-contenido'));
+}
+async function _renderRepCliente0() {
   const selC = document.getElementById('rc-cliente');
   if (selC && !selC.options.length)
     selC.innerHTML = RC_CLIENTES.map(c => `<option value="${c}">${c} · ${RC_NOM[c]||c}</option>`).join('');
@@ -9501,16 +9545,22 @@ async function renderRepCliente() {
   const CLI = selC ? selC.value : 'H';
   const Y   = parseInt(selY ? selY.value : 2026) || 2026;
   const cont = document.getElementById('rc-contenido'); if (!cont) return;
+  /* v276 — el patrimonial va hasta el último mes CERRADO (antes tomaba el último mes con algún saldo: en noviembre, una caja
+     y el TC de noviembre con los bancos de octubre). JC: sin patrimonio desde 2026. */
+  await ultimoMesCerrado();
+  { const _sp = REP_SIN_PATRIMONIO[CLI]; if (_sp && Y >= _sp.desde) return _repBloqueo(cont, _sp.txt); }
+  const _cyRC = _cierreUlt >= 0 ? Math.floor(_cierreUlt / 12) : 9999, _mMaxRC = Y < _cyRC ? 12 : (Y === _cyRC ? _cierreUlt % 12 + 1 : 0);
+  if (_mMaxRC < 1) return _repBloqueo(cont, `El patrimonial de ${Y} se genera cuando haya algún mes de ${Y} cerrado. Último mes cerrado: ${_cierreUlt < 0 ? 'ninguno' : _nomMesIdx(_cierreUlt)}.`);
   cont.innerHTML = '<div class="loader"><div class="spinner"></div></div>';
 
   let B, D, Dp, contratos, movRub, apHist;
   try {
     [B, D, Dp, contratos, movRub, apHist] = await Promise.all([
-      _rsocBase(), _rsocAnio(Y), _rsocAnio(Y - 1),
+      _rsocBase(), _rsocAnio(Y, _mMaxRC), _rsocAnio(Y - 1),
       sb.from('contratos_alquiler').select('propiedad_id,fecha_inicio,fecha_fin,activo,inquilino').limit(2000).then(r=>r.data||[], ()=>[]),
       // v186 — rubros sueltos del año, para poder desglosar ingresos, gastos e
       // impuestos. Vienen en moneda nativa: se convierten con rubroPropUSD().
-      sb.from('movimientos_propiedades').select('*').eq('anio', Y).limit(5000).then(r=>r.data||[], ()=>[]),
+      sb.from('movimientos_propiedades').select('*').eq('anio', Y).lte('mes', _mMaxRC).limit(5000).then(r=>r.data||[], ()=>[]),
       // Aportes de capital de TODOS los años: es el "invertido" de una cuenta.
       sb.from('aportes_bancos').select('id,banco_id,tipo,monto,fecha,vinculo_id').limit(9000).then(r=>r.data||[], ()=>[]),
     ]);
@@ -9523,7 +9573,7 @@ async function renderRepCliente() {
   /* v261 — UNA COMPRA POSTERIOR A LA FECHA DEL INFORME NO ESTÁ (Timoteo, 04/11: Embajada de Chile entra recién en los
      informes posteriores al 13/10). La fecha del informe es el último mes con saldos cargados del año (31/12 si está cerrado). */
   _revIni();
-  const _lastM0 = Math.max(1, ...Object.values(D.ban || {}).map(m => +m.mes || 0));
+  const _lastM0 = Math.min(_mMaxRC, Math.max(1, ...Object.values(D.ban || {}).map(m => +m.mes || 0)));   // v276 — tope: último mes cerrado
   const _fRepISO = Y < new Date().getFullYear() ? Y + '-12-31' : Y + '-' + String(_lastM0).padStart(2, '0') + '-' + String(new Date(Y, _lastM0, 0).getDate()).padStart(2, '0');
   const _postCompra = x => x.fecha_compra && String(x.fecha_compra).slice(0, 10) > _fRepISO;
   const props  = B.props .map(p => conTitAnio(p, Y)).filter(p => mio(p) && !_rcVendido(p, Y) && (p.activa !== false || p.vendida === true) && !_postCompra(p)).map(_co);
@@ -9910,7 +9960,7 @@ async function renderRepCliente() {
      recuperar, valor, % del patrimonio, tasa y vencimiento. */
   _rev('Invertido incompleto (faltan aportes cargados)', _INV.filter(x => x.flojo).map(x => x.n), 'El "Generado" de ese tipo sale inflado hasta que se carguen los aportes.');
   _rev('Préstamos de PE sin tasa o vencimiento cargados', _peVivas.filter(({ p, c }) => c.tipo === 'prestamo' && (p.tasa == null || !(p.fecha_vencimiento || p.plazo_meses))).map(({ p }) => p.nombre), 'En el informe salen con "—".');
-  _rev('Créditos bancarios sin tasa cargada', bancos.filter(b => { const c = D.ban && D.ban[b.id]; return c && (Number(bancoMovUSD(c).cred) || 0) > 0.5; }).map(b => _bNom(b)), 'En la tabla de deuda la tasa, el vencimiento y la garantía salen con "—".');
+  _rev('Créditos sin tasa cargada', bancos.filter(b => { const c = D.ban && D.ban[b.id]; return c && (Number(bancoMovUSD(c).cred) || 0) > 0.5 && (b.tasa_credito == null || b.tasa_credito === ''); }).map(b => _bNom(b)), 'Se carga en Bancos → la cuenta → Crédito: tasa, vencimiento y garantía. En el informe sale "—" mientras no esté.');
   const _peHTML = !_peVivas.length ? '' : `<div class="card" style="margin-bottom:14px">
       <div class="section-title" style="font-size:13px;margin:0 0 10px">Private equity · ${_peVivas.length}</div>
       <table class="tbl-compacta"><thead><tr><th>Posición</th><th class="num">Aportado</th><th class="num">Cobrado</th><th class="num">Capital a recuperar</th><th class="num">Valor</th><th class="num">% patrimonio</th><th class="num">Tasa</th><th class="num">Vence</th></tr></thead><tbody>
@@ -10151,7 +10201,7 @@ async function renderRepCliente() {
       <p style="font-size:11px;color:var(--text3);margin:10px 0 0">● con contrato vigente · ○ sin contrato. El yield es la renta neta del año sobre el valor del activo. Valuación: tasación de enero de ${Y} (las propiedades se tasan a principio de cada año).</p>
     </div>
     ${_bkHTML}
-    ${/* v261 — PE y autos en la misma hoja, con las fuentes (Timoteo, 05/11) */''}<div class="junto pgbreak">${_peHTML}${_auHTML}${_fuentesHTML(Y)}</div>`;
+    ${/* v261 — PE y autos en la misma hoja, con las fuentes (Timoteo, 05/11) */''}<div class="junto pgbreak">${_peHTML}${_auHTML}${_fuentesHTML(Y, _mMaxRC)}</div>`;
 }
 
 async function exportarRepClientePDF() {
@@ -10356,7 +10406,26 @@ async function _exportarPDF(opt) {
         }
       }
       window._pdfDbg = bs.map(function (e) { return (e.className || e.tagName).toString().slice(0, 30) + ' h=' + Math.round(alto(e)) + ' z=' + (e._z || 1).toFixed(2) + (forzado(e) ? ' F' : ''); });
-      return hojas.filter(function (h) { return h.length; });
+      /* v276 — NUNCA UNA HOJA CON SÓLO LAS FUENTES Y EL AVISO LEGAL (Timoteo, 04/12). Si la última hoja quedó con sólo el pie,
+         baja a esa hoja el último cuadro de la anterior (con su título, si lo tiene); si así no entra, el pie se achica hasta
+         el 80 % para que entre en la hoja anterior. */
+      var hs = hojas.filter(function (h) { return h.length; });
+      var esPie = function (t) { return t.el.matches('.rep-fuentes,.rep-aviso') || !!t.el.closest('.rep-fuentes,.rep-aviso'); };
+      var esTit = function (t) { return t.el.matches('.rep-h2,.section-title,h1,h2,h3'); };
+      var mmDe = function (h) { return h.reduce(function (s, t, i) { return s + (t.y1 - t.y0) * t.z * MM + (i ? GAP_MM : 0); }, 0); };
+      if (hs.length > 1 && hs[hs.length - 1].every(esPie)) {
+        var ult = hs[hs.length - 1], ant = hs[hs.length - 2], mov = [];
+        while (ant.length && esPie(ant[ant.length - 1])) ult.unshift(ant.pop());   // el pie va entero (fuentes + aviso)
+        var hPie = mmDe(ult);
+        var libreMm = PAG_MM - mmDe(ant) - GAP_MM;
+        if (hPie * 0.8 <= libreMm) { var zz = Math.min(1, libreMm / hPie); ult.forEach(function (t) { t.z = t.z * zz; ant.push(t); }); hs.pop(); }
+        else {
+          while (ant.length) { mov.unshift(ant.pop()); if (!(ant.length && esTit(ant[ant.length - 1]))) break; }
+          var k = Math.min(1, (PAG_MM - hPie - GAP_MM) / mmDe(mov));
+          if (mov.length && k >= 0.75) { if (k < 1) mov.forEach(function (t) { t.z = t.z * k; }); hs[hs.length - 1] = mov.concat(ult); }
+          else { while (mov.length) ant.push(mov.shift()); var z2 = Math.max(0.6, libreMm / hPie); if (libreMm > 10) { ult.forEach(function (t) { t.z = t.z * z2; ant.push(t); }); hs.pop(); } } }
+      }
+      return hs.filter(function (h) { return h.length; });
     }
     async function armar() {
       var est = document.getElementById('pdf-estado');
@@ -10435,6 +10504,7 @@ function loadReportes() {
     sel.innerHTML = '<option value="">— Elegí —</option>' + REP_CLIENTES.map(c => `<option value="${c.code}">${c.nombre} (${c.code})</option>`).join('');
   }
   repPeriodoOpts();
+  ultimoMesCerrado(true).then(() => repPeriodoOpts());   // v276 — marca los períodos sin cerrar
   loadRepSoc();
 }
 
@@ -10463,6 +10533,13 @@ function repPeriodoOpts(){
                 : tipo === 'trimestral' ? (_m <= 3 ? 'T-' + (_y - 1) + '-4' : 'T-' + _y + '-' + (Math.ceil(_m / 3) - 1))
                 :                        'M-' + _yp + '-' + _mp;
   if (Array.from(per.options).some(o => o.value === _quiero)) per.value = _quiero;
+  /* v276 — los períodos que no están cerrados enteros salen deshabilitados ("sin cerrar") y por defecto queda el último cerrado */
+  if (_cierreUlt != null) {
+    const _finIdx = v => { let x; if ((x = v.match(/^M-(\d{4})-(\d{1,2})$/))) return +x[1] * 12 + +x[2] - 1;
+      if ((x = v.match(/^T-(\d{4})-([1-4])$/))) return +x[1] * 12 + 3 * +x[2] - 1; if ((x = v.match(/^A-(\d{4})$/))) return +x[1] * 12 + 11; return -1; };
+    Array.from(per.options).forEach(o => { if (_finIdx(o.value) > _cierreUlt) { o.disabled = true; o.text += ' · sin cerrar'; } });
+    if (per.selectedOptions[0] && per.selectedOptions[0].disabled) { const ok = Array.from(per.options).filter(o => !o.disabled).sort((a, b) => _finIdx(b.value) - _finIdx(a.value))[0]; if (ok) per.value = ok.value; }
+  }
 }
 function repTipoChange(){ repPeriodoOpts(); generarReporte(); }
 
@@ -10546,15 +10623,16 @@ async function _rsocBase() {
 }
 
 // ── movimientos de UN año. Todo filtrado por año: ver el aviso de arriba.
-async function _rsocAnio(y) {
-  if (_RSOCY[y]) return _RSOCY[y];
+async function _rsocAnio(y, mMax) {
+  mMax = mMax || 12; const _key = mMax === 12 ? y : y + '-' + mMax;   // v276 — tope de mes (último mes cerrado)
+  if (_RSOCY[_key]) return _RSOCY[_key];
   const LIM = 5000;
   const [mp, ms, mpe, ma, ab, ra, ga, mb, mbp] = await Promise.all([
-    sb.from('movimientos_propiedades').select('propiedad_id,total_renta_usd,total_gastos_usd,total_impuestos_usd,neto_usd').eq('anio', y).limit(LIM),
-    sb.from('movimientos_sociedades').select('sociedad_id,aportes,impuestos,otros_gastos').eq('anio', y).limit(LIM),
-    sb.from('movimientos_pe').select('pe_id,utilidad,aporte_capital,gastos,impuestos').eq('anio', y).limit(LIM),
-    sb.from('movimientos_autos').select('auto_id,total_usd').eq('anio', y).limit(LIM),
-    sb.from('aportes_bancos').select('banco_id,fecha,tipo,monto').gte('fecha', y + '-01-01').lte('fecha', y + '-12-31').limit(LIM),
+    sb.from('movimientos_propiedades').select('propiedad_id,total_renta_usd,total_gastos_usd,total_impuestos_usd,neto_usd').eq('anio', y).lte('mes', mMax).limit(LIM),
+    sb.from('movimientos_sociedades').select('sociedad_id,aportes,impuestos,otros_gastos').eq('anio', y).lte('mes', mMax).limit(LIM),
+    sb.from('movimientos_pe').select('pe_id,utilidad,aporte_capital,gastos,impuestos').eq('anio', y).lte('mes', mMax).limit(LIM),
+    sb.from('movimientos_autos').select('auto_id,total_usd').eq('anio', y).lte('mes', mMax).limit(LIM),
+    sb.from('aportes_bancos').select('banco_id,fecha,tipo,monto').gte('fecha', y + '-01-01').lte('fecha', new Date(Date.UTC(y, mMax, 0)).toISOString().slice(0, 10)).limit(LIM),
     sb.from('renta_anual_prop').select('nro,renta,renta_neta').eq('anio', y).limit(LIM),
     sb.from('gastos_anual_auto').select('nro,total_usd').eq('anio', y).limit(LIM),
     // ⚠ v168 — El saldo de bancos NO puede salir de BANCOS_HIST_DATA en un año
@@ -10562,7 +10640,7 @@ async function _rsocAnio(y) {
     // quedaba con el valor hardcodeado y no se movía aunque cargaras meses.
     // Para los años vivos se toma el último mes cargado de cada cuenta, igual
     // que hace la pantalla de Bancos.
-    sb.from('movimientos_bancos').select('*').eq('anio', y).limit(LIM),
+    sb.from('movimientos_bancos').select('*').eq('anio', y).lte('mes', mMax).limit(LIM),
     sb.from('movimientos_bancos').select('*').eq('anio', y - 1).limit(LIM),
   ]);
   const D = { prop:{}, soc:{}, pe:{}, auto:{}, ap:{}, propNro:{}, autoNro:{},
@@ -10607,7 +10685,7 @@ async function _rsocAnio(y) {
   });
   ult(chk(mb, 'movimientos_bancos'), D.ban, D.banIni);
   ult(mbp.data || [], D.banPrev);
-  _RSOCY[y] = D; return D;
+  _RSOCY[_key] = D; return D;
 }
 
 // ── asignar / mover / desasignar un activo. Refresca reporte y organigrama.
@@ -12517,6 +12595,17 @@ function _cruzarTrAp(trs, aps, bIds) {
    informe en pantalla (.no-pdf: no viaja al PDF) y en el informe del cliente no queda ningún aviso. */
 function _revIni() { window._repRev = []; }
 function _rev(tit, items, ayuda) { if (!window._repRev) window._repRev = []; items = (items || []).filter(Boolean); if (items.length) window._repRev.push({ tit, items, ayuda }); }
+/* v276 — vuelca los avisos juntados de los meses: un bloque por problema, la ayuda una sola vez; los avisos por cuenta van
+   en una línea por cuenta con los meses ("JP Morgan 7335: Jul −24.118 · Ago −45.002 · total −69.120"). */
+function _revFlush() {
+  const A = window._revAcc; window._revAcc = null; if (!A) return;
+  const $f = v => (v >= 0 ? '+' : '−') + '$' + fmt(Math.round(Math.abs(v)));
+  Object.entries(A).forEach(([t, g]) => {
+    let items = g.lin.slice();
+    if (g.porCuenta) items = Object.entries(g.k).map(([k, ms]) => ({ k, ms, tot: ms.reduce((s, x) => s + x.v, 0) })).sort((a, b) => Math.abs(b.tot) - Math.abs(a.tot))
+      .map(x => `${x.k}: ${x.ms.map(m => String(MESNOM[m.m]).slice(0, 3) + ' ' + $f(m.v)).join(' · ')}${x.ms.length > 1 ? ' · <b>total ' + $f(x.tot) + '</b>' : ''}`);
+    _rev(t, items, g.ayuda); });
+}
 function _revHTML() {
   const r = window._repRev || [];
   if (!r.length) return `<div class="no-pdf" style="border:1px solid var(--esp);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:12px;color:var(--esp)"><b>Para revisar antes de mandar:</b> nada pendiente en este informe.</div>`;
@@ -12660,10 +12749,16 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
      estaba en el resultado pero no movía el patrimonio, y la "Var. mes" de PE daba siempre "—"). */
   const _peEn = m => pe.reduce((a,p) => { let t = 0; try { t = (m >= 1 ? peCalc(p, anio, null, m) : peCalc(p, anio - 1)).tenencia || 0; } catch(e) {} return a + t*share(p); }, 0);
   const _peMes = {}; const _peAt = m => (_peMes[m] ??= _peEn(m));
-  const _fijoEn = m => vProps + vAutos + _peAt(m) - _comprasDesp(m);
+  /* v276 — UN AUTO ENTREGADO EN EL PERÍODO (vendido o parte de pago) está en la apertura y sale al cierre. Antes salía de los
+     dos (se filtraba con la fecha de cierre), así que la GLE 53 de H no aparecía en ningún lado y la apertura de octubre de H
+     no era el cierre de septiembre. Sale a su valor del año; cómo se pagó lo dice el puente (parte de pago o venta). */
+  const _ventasP = (autosR.data || []).map(a => conTitAnio(a, anio)).filter(a => titFilter.includes(a.titular) && _yaComprado(a) && a.vendido === true && a.fecha_venta
+      && String(a.fecha_venta).slice(0, 10) > _finMes(m1 - 1) && String(a.fecha_venta).slice(0, 10) <= _finP).filter(cuentaFO);
+  const _ventasDesp = m => { const f = _finMes(m); return _ventasP.filter(a => String(a.fecha_venta).slice(0, 10) > f).reduce((t, a) => t + (Number(a[_vY]) || 0) * share(a), 0); };
+  const _fijoEn = m => vProps + vAutos + _peAt(m) - _comprasDesp(m) + _ventasDesp(m);
   const _comprasMes = [...props.map(p => ({ x: p, t: 'prop' })), ...autos.map(a => ({ x: a, t: 'auto' }))]
     .filter(o => o.x.fecha_compra && String(o.x.fecha_compra).slice(0, 10) > _finMes(m1 - 1) && String(o.x.fecha_compra).slice(0, 10) <= _finMes(m2))
-    .map(o => ({ nom: o.x.nombre, v: (Number(o.x[_vY])||0) * share(o.x), co: COTIT[o.x.titular] ? o.x.titular : null }));   // v272 — co: copropiedad
+    .map(o => ({ id: o.x.id, nom: o.x.nombre, v: (Number(o.x[_vY])||0) * share(o.x), co: COTIT[o.x.titular] ? o.x.titular : null }));   // v272 — co: copropiedad · v276 — id
   const patTotal = _fijoEn(m2) + bancosMes, patPrev = _fijoEn(m1 - 1) + bancosPrev;
   const varMes = patTotal - patPrev, varPct = patPrev ? (varMes/patPrev*100) : 0;
 
@@ -13184,7 +13279,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         const aviso = Math.abs(vari) > 0.5 && Math.abs(sinExp) > _ED_AVISO * Math.abs(vari);
         const MON = ars ? 'AR$ ' : 'USD ';
         const S = v => (v < 0 ? '−' : '+') + $m(Math.abs(v)).replace('$', MON);
-        if (aviso) _edAvisos.push(`${x.b.nombre}: lo sin explicar (${S(sinExp)}) es ${Math.round(Math.abs(sinExp) / Math.abs(vari) * 100)} % de la variación`);
+        if (aviso) { x._pctSin = Math.round(Math.abs(sinExp) / Math.abs(vari) * 100); _edAvisos.push(x.b.nombre); }   // v276 — el aviso se arma abajo, junto con el de gasto familiar alto
         bloques.push(`<div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid var(--navy,#0F2A43);padding:3px 0 4px">
             <b style="font-size:12.5px;color:var(--navy,#0F2A43)">${x.b.nombre}</b>
@@ -13193,7 +13288,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
           <table style="width:100%;border-collapse:collapse;font-size:11.5px;margin:3px 0 2px"><tbody>
             ${L.map(l => `<tr><td style="width:18px;color:var(--text3);padding:3px 4px">${l.k}</td><td style="padding:3px 4px">${l.txt}</td>
               <td class="num" style="padding:3px 4px;white-space:nowrap;color:${l.v < 0 ? 'var(--usa)' : 'var(--esp)'}">${S(l.v)}</td></tr>`).join('')}
-            <tr><td style="width:18px;color:var(--text3);padding:3px 4px">·</td><td style="padding:3px 4px;font-style:italic;color:var(--gold,#A8842F)">Gasto familiar</td>
+            <tr><td style="width:18px;color:var(--text3);padding:3px 4px">·</td><td style="padding:3px 4px;font-style:italic;color:var(--gold,#A8842F)">${sinExp > 0.5 ? 'Entró sin explicar' : 'Gasto familiar'}</td>
               <td class="num" style="padding:3px 4px;white-space:nowrap;font-style:italic;color:var(--gold,#A8842F)">${Math.abs(sinExp) < 0.5 ? '—' : S(sinExp)}</td></tr>
           </tbody></table>
         </div>`);
@@ -13250,9 +13345,9 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const due = pagTot * (COTIT[c.co][tit] || 0), dif = pagMio - due; if (Math.abs(dif) < 0.5) return;
     const otros = Object.keys(COTIT[c.co]).filter(t => t !== tit).join(', ');
     if (dif > 0) { const k = due / pagMio; _T.compra.filter(x => String(x.n || '').toLowerCase() === nm).forEach(x => x.v *= k);
-      _T.ot.push({ v: -dif, n: c.nom + ': parte de ' + otros + ' pagada por ' + tit }); }
+      _T.ot.push({ v: -dif, n: c.nom + ' · compra: parte de ' + otros + ' pagada por ' + tit, bank: true }); }
     else { const quien = [...new Set(pagos.filter(r => !_ids.has(r.banco_origen_id)).map(r => _bnAll[r.banco_origen_id].titular))].join(', ');
-      _T.compra.push({ v: dif, n: c.nom + ' (pagado por ' + quien + ')' }); _T.ot.push({ v: -dif, n: c.nom + ': su parte la pagó ' + quien }); } });
+      _T.compra.push({ v: dif, n: c.nom + ' (pagado por ' + quien + ')' }); _T.ot.push({ v: -dif, n: c.nom + ' · compra: su parte la pagó ' + quien }); } });
   /* v272 — EN TRÁNSITO (Timoteo, 30/11): un retiro de una cuenta propia que llega a otra cuenta propia el mes siguiente
      (4976 → Galicia: sale el 28/09, llega el 01/10). Al cierre la plata no está en ninguna de las dos: el mes que sale
      baja el patrimonio y el que llega lo sube. Antes iba a "entradas y salidas de capital" y, al llegar, a "otros". */
@@ -13296,7 +13391,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   if (!esFO) Object.entries(_porCuenta).forEach(([cid, ps]) => { if (_ids.has(cid)) return; const b = _bnAll[cid]; if (!b) return;
     Object.entries(ps).forEach(([pid, d]) => { const p = _propById[pid], v = (d.pago || 0) - (d.cobro || 0); if (!p || Math.abs(v) < 0.5) return;
       _T.ot.push({ v, n: p.nombre + ': ' + (v > 0 ? 'lo pagó ' : 'lo cobró ') + _bNom(b) + ' (' + b.titular + ')' }); }); });
-  Object.values(_coOT).forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push({ v: o.v, n: o.p.nombre + ': parte de ' + Object.keys(COTIT[o.p.titular]).filter(t => t !== tit).join(', ') + (o.v < 0 ? ' pagada' : ' cobrada') + ' por ' + tit }); });
+  Object.values(_coOT).forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push({ v: o.v, n: o.p.nombre + ' · rentas y gastos del mes: parte de ' + Object.keys(COTIT[o.p.titular]).filter(t => t !== tit).join(', ') + (o.v < 0 ? ' pagada' : ' cobrada') + ' por ' + tit }); });   // v276 — distinto de la compra (Timoteo, 04/12)
   /* v261 — UNA POSICIÓN DE PE QUE PASA A OTRO TITULAR (TGA FINANCIAL de FC → TGA de H, abril 2026) sale del patrimonio sin ser
      resultado: va con los movimientos con otros titulares. Y al revés, la que llega de otro titular. Valor: lo que valía antes. */
   { const _todosPE = peR.data || [], _ini0 = anio + '-' + _pad2(m1) + '-01';
@@ -13311,6 +13406,28 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       const v = _pasa(p) * share(p); if (Math.abs(v) > 0.5) _T.ot.push({ v: -v, n: p.nombre + ' → ' + q.nombre + ' (' + q.titular + ')' }); });
     _todosPE.forEach(q => { if (!q.traspaso_a || !_enP(q) || pe.some(x => x.id === q.id)) return; const p = pe.find(x => x.nombre === q.traspaso_a); if (!p) return;
       const v = _pasa(q) * share(p); if (Math.abs(v) > 0.5) _T.ot.push({ v, n: q.nombre + ' (' + q.titular + ') → ' + p.nombre }); }); }
+  /* v276 — PARTE DE PAGO CON UN AUTO (Timoteo, 04/12: la GLE 53 de H se dio como parte de pago del G-CLASS de FC por 45.000;
+     el Jeep de FCC, del Honda RZ1). autos.parte_pago_de = la compra que pagó; si el auto es de otro titular, el criterio
+     (regalo, préstamo, se compensa) va en parte_pago_criterio y "a revisar" en parte_pago_revisar.
+       · el que entrega el auto: sale a su valor del año = resultado de la entrega (valor de entrega − valor del año)
+         + pago en especie de su compra (si la compra es suya) o movimiento con el otro titular (si es de otro);
+       · el que compra con el auto de otro: el auto entregado es un pago de la compra y entra como movimiento con ese titular. */
+  let VENR = 0; const _venI = [], _venAv = [], _venRev = [];
+  { const _allA = (autosR.data || []).map(a => conTitAnio(a, anio)), _esMio = a => titFilter.includes(a.titular) && cuentaFO(a);
+    const _enPer = a => a.fecha_venta && String(a.fecha_venta).slice(0, 10) > _finMes(m1 - 1) && String(a.fecha_venta).slice(0, 10) <= _finP;
+    const _crit = s => (s.parte_pago_criterio || 'aporte') + (s.parte_pago_revisar ? ', a revisar' : '');
+    _ventasP.forEach(s => { const sh = share(s), book = (Number(s[_vY]) || 0) * sh, venta = (Number(s.valor_venta) || 0) * sh;
+      VENR += venta - book; if (Math.abs(venta - book) > 0.5) _venI.push({ v: venta - book, n: s.nombre + ' (entregado a ' + $m(venta) + ', valía ' + $m(book) + ')' });
+      const p = s.parte_pago_de ? _allA.find(a => a.id === s.parte_pago_de) : null;
+      if (!p) { _venAv.push(`${s.nombre} · ${_dm(s.fecha_venta)} · ${$m(venta)}`); return; }
+      if (s.parte_pago_revisar) _venRev.push(`${s.nombre} (${s.titular}) → ${p.nombre} (${p.titular}) · ${$m(Number(s.valor_venta) || 0)} · cargado como ${s.parte_pago_criterio || 'aporte'}`);
+      if (_esMio(p)) _T.compra.push({ v: -venta, n: s.nombre + ' (parte de pago)' });
+      else _T.ot.push({ v: -venta, n: s.nombre + ' → ' + p.nombre + ' de ' + p.titular + ' (parte de pago · ' + _crit(s) + ')' }); });
+    _allA.filter(s => s.parte_pago_de && !_esMio(s) && _enPer(s)).forEach(s => { const p = _allA.find(a => a.id === s.parte_pago_de); if (!p || !_esMio(p)) return;
+      const v = (Number(s.valor_venta) || 0) * share(p);
+      if (s.parte_pago_revisar) _venRev.push(`${s.nombre} (${s.titular}) → ${p.nombre} (${p.titular}) · ${$m(Number(s.valor_venta) || 0)} · cargado como ${s.parte_pago_criterio || 'aporte'}`);
+      _T.compra.push({ v: -v, n: s.nombre + ' de ' + s.titular + ' (parte de pago)' });
+      _T.ot.push({ v, n: s.nombre + ' de ' + s.titular + ' → ' + p.nombre + ' (parte de pago · ' + _crit(s) + ')' }); }); }
   const _sum = a => a.reduce((t, x) => t + x.v, 0);
   const _gfCtas = _oper.map(x => ({ n: x.b.nombre, v: x.personales })).filter(x => Math.abs(x.v) > 0.5).sort((a, b) => b.v - a.v);
   _gfInv.forEach(x => _gfCtas.push(x));   // v263 — gastos pagados desde una cuenta de inversión
@@ -13330,8 +13447,16 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   else if (periodoTxt === 'mes' && m1 === m2) _gfAnio = GF;
   /* v261 — modo '_pu' (lo usa el semestral/anual para armar su puente con la suma de los meses): no reinicia la lista de
      "Para revisar" y cada aviso lleva el mes. */
-  const _revM = (t, i, a) => _rev((periodoTxt === '_pu' ? MESNOM[m2] + ' · ' : '') + t, i, a);
-  if (periodoTxt !== '_pu') _revIni(); _revM('Cuentas operativas con mucho sin explicar', _edAvisos, 'Puede faltar un pago, una regla o una transferencia.');
+  /* v276 — "PARA REVISAR" SIN REPETICIONES (Timoteo, 04/12). En el trimestral y el anual cada mes ya no agrega su propio
+     bloque con el mismo título y la misma ayuda: los avisos se juntan por problema (_revAcc) y, dentro de cada problema,
+     por cuenta con los meses en una línea. Se vuelcan al final del informe del período (_revFlush). */
+  const _revM = (t, i, a, porCuenta) => {
+    if (periodoTxt === '_pu' && !window._revAcc) return;   // corrida interna sin informe del período: no avisa
+    if (periodoTxt !== '_pu') {
+      return _rev(t, porCuenta ? (i || []).map(x => `${x.k} ${x.v >= 0 ? '+' : '−'}${$m(Math.abs(x.v))}${x.extra || ''}`) : i, a); }
+    const g = window._revAcc[t] = window._revAcc[t] || { ayuda: a, porCuenta: !!porCuenta, lin: [], k: {} };
+    (i || []).filter(Boolean).forEach(x => { if (porCuenta) (g.k[x.k] = g.k[x.k] || []).push({ m: m2, v: x.v }); else g.lin.push(String(MESNOM[m2]).slice(0, 3) + ' · ' + x); }); };
+  if (periodoTxt !== '_pu') _revIni();
 
   // Operativas: bajo cada cuenta, el detalle por propiedad de lo cobrado y lo pagado.
   // v240 — una fila por propiedad, con lo cobrado debajo de "Cobrado" y lo pagado debajo de "Pagado"
@@ -13469,11 +13594,16 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
            vista como "sin identificar". La compra NO resta lo que vale la propiedad: resta sólo los pagos registrados. */
         const lnOT = _lnOtros.reduce((t, l) => t + l.v, 0);
         const own = (cob - pag) - lnOT;
-        const resto = vT - (rend + own + OT + PAGOS - GF + CAP + CRED);
+        /* v276 — SÓLO LO QUE PASÓ POR LOS BANCOS (Timoteo, 04/12: H octubre decía +22.732 de otros titulares y −20.741 de
+           "otros movimientos"). Con otros titulares cuentan las transferencias y los cobros y pagos de activos de otros hechos
+           desde las cuentas del cliente; no los rubros que otro le pagó al cliente, los traspasos de PE ni las partes de pago. */
+        const OTb = _T.ot.filter(x => x.k === 'ot' || x.bank).reduce((t, x) => t + x.v, 0) + lnOT;
+        const PAGb = _T.compra.filter(x => x.k === 'compra' || x.bank).reduce((t, x) => t + x.v, 0);
+        const resto = vT - (rend + own + OTb + PAGb - GF + CAP + TRA + CRED);
         const F = v => `<b style="color:${v >= 0 ? 'var(--esp)' : 'var(--usa)'}">${sg(v)}${$m(Math.abs(v))}</b>`;
-        const partes = [[rend, 'rendimiento de las inversiones'], [own, 'cobrado − pagado de los activos de ' + cliNom.split(' ')[0]], [OT, 'movimientos con otros titulares'],
-          [PAGOS, 'pagos de ' + (_comprasMes.map(c => c.nom).join(', ') || 'compras')], [-GF, 'gasto familiar'], [CRED, 'crédito de las operativas'], [CAP, 'entradas y salidas de capital'],
-          [resto, 'otros movimientos']].filter(p => Math.abs(p[0]) > 0.5);
+        const partes = [[rend, 'rendimiento de las inversiones'], [own, 'cobrado − pagado de los activos de ' + cliNom.split(' ')[0]], [OTb, 'movimientos con otros titulares'],
+          [PAGb, 'pagos de ' + (_comprasMes.map(c => c.nom).join(', ') || 'compras')], [-GF, 'gasto familiar'], [CRED, 'crédito de las operativas'], [CAP, 'entradas y salidas de capital'],
+          [TRA, 'plata en tránsito entre cuentas propias'], [resto, 'sin identificar en las cuentas']].filter(p => Math.abs(p[0]) > 0.5);
         const big = _trsMes.filter(r => Math.abs(Number(r.monto_usd) || 0) >= 20000).sort((x, y) => Math.abs(y.monto_usd) - Math.abs(x.monto_usd)).slice(0, 4);
         const _nm = (r, id, ext) => id ? ((r._bn || {})[id] || 'otra cuenta') : (ext || 'externo');
         return `<p style="font-size:11.5px;margin:10px 4px 0;line-height:1.5">
@@ -13738,23 +13868,31 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       <div>${_edHTML || ''}</div>
       <div>${_peMesHTML}</div>
     </div>`;
-  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED;
-  window._ultMensual = { tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
+  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR;   // v276 — VENR: autos entregados
+  window._ultMensual = { tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
   const RESID = patTotal - PUENTE_SUMA; window._ultMensual.RESID = RESID;
   { const _$ = v => (v >= 0 ? '+' : '−') + $m(Math.abs(v));
-    if (Math.abs(RESID) > Math.max(1000, patTotal * 0.001))
+    /* v276 — NO DIBUJAMOS NÚMEROS (Timoteo, 04/12: "debería dar redondo"): se avisa cualquier diferencia de un dólar o más.
+       Antes el umbral era el 0,1 % del patrimonio (para M, USD 108.000). En el trimestral y el anual el aviso es uno solo,
+       con los meses (abajo, en generarInforme). */
+    if (Math.abs(RESID) >= 1 && periodoTxt !== '_pu')
       _revM(`El puente no cierra por ${_$(RESID)}`,
-        [`En el informe sale como "± Otros movimientos".`, ENTSIN > 0.5 ? `Entraron ${$m(ENTSIN)} a operativas sin explicar: ${_gfCtas.filter(x => x.v < -0.5).map(x => x.n + ' ' + $m(-x.v)).join(', ')}` : ''],
+        [`En el informe sale como "± Otros movimientos".${ENTSIN > 0.5 ? ` Incluye ${$m(ENTSIN)} que entraron a operativas sin explicar (detalle por cuenta, abajo).` : ''}`],
         'Suele ser un traspaso entre cuentas propias que no está cargado como transferencia (o llegó al mes siguiente), una diferencia de cambio o un saldo que falta.');
     _revM('Aportes y retiros de cuentas de inversión sin transferencia que los explique (salen como "Entradas y salidas de capital")',
       _T.cap.filter(x => Math.abs(x.v) >= 1000 && x.nota !== undefined).map(x => `${x.n} ${_$(x.v)}${x.nota ? ' <span style="color:var(--text3)">· ' + x.nota + '</span>' : ''}`),
       'Si es plata que fue a otra cuenta propia, cargá la transferencia (o vinculá el aporte con la otra cuenta): así deja de contar como entrada o salida.');
     if (COMP + PAGOS > 0.5) _revM('Compra sin el pago completo', [`${_comprasMes.map(c => c.nom).join(', ')}: vale ${$m(COMP)}, pagos registrados en el mes ${$m(-PAGOS)}, faltan ${$m(COMP + PAGOS)}`],
         'Si se pagó antes, cargalo como anticipo; si no, cargá de qué cuenta salió la plata.');
-    const _alto = _oper.filter(x => Math.abs(x.personales) > 20000).sort((a, b) => Math.abs(b.personales) - Math.abs(a.personales));
-    _revM('Gasto familiar de más de USD 20.000 en una cuenta', _alto.map(x => `${x.b.nombre} ${x.personales > 0 ? '−' : '+'}${$m(Math.abs(x.personales))}`), 'Puede faltar un linkeo o una transferencia.');
+    /* v276 — un solo aviso por cuenta: "gasto familiar de más de USD 20.000" y "mucho sin explicar" eran el mismo número */
+    const _alto = _oper.filter(x => Math.abs(x.personales) > 20000 || _edAvisos.includes(x.b.nombre)).filter(x => Math.abs(x.personales) >= 1).sort((a, b) => Math.abs(b.personales) - Math.abs(a.personales));
+    _revM('Cuentas operativas con gasto familiar alto o mucho sin explicar', _alto.map(x => ({ k: x.b.nombre, v: -x.personales,
+        extra: (x.personales < 0 ? ' entró sin explicar' : ' de gasto familiar') + (x._pctSin ? ` (${x._pctSin} % de la variación)` : '') })),
+      'Más de USD 20.000, o más del 25 % de lo que se movió la cuenta. Puede faltar un linkeo, una regla o una transferencia.', true);
+    _revM('Autos entregados sin la compra que pagaron', _venAv, 'Si se entregó como parte de pago, falta cargar de qué compra (parte_pago_de); si se vendió, la transferencia del cobro.');
+    _revM('Parte de pago entre titulares pendiente de revisión', _venRev, 'Timoteo, 04/12: queda como regalo hasta revisar si cambia de titular o se compensa.');
     const _cr = _bDat.filter(x => (x.cred || 0) > 0.5 || (x.credA || 0) > 0.5);
-    if (periodoTxt !== '_pu') _revM('Créditos sin tasa cargada', _cr.map(x => x.b.nombre), 'En el informe la columna Tasa sale con "—".');
+    if (periodoTxt !== '_pu') _revM('Créditos sin tasa cargada', _cr.filter(x => x.b.tasa_credito == null || x.b.tasa_credito === '').map(x => x.b.nombre), 'Se carga en Bancos → la cuenta → Crédito: tasa, vencimiento y garantía. En el informe sale "—" mientras no esté.');
     _revM('Transferencias sin su aporte o retiro en una cuenta de inversión (se tomaron como aporte o retiro)', _cx.sinAp.filter(l => { const b = bancos.find(x => x.id === l.id); return b && b.es_operativa !== true; })
       .map(l => `${_bNom(bancos.find(x => x.id === l.id))} · ${String(l.f).slice(8, 10)}/${String(l.f).slice(5, 7)} · ${l.sale ? 'salida' : 'entrada'} $${fmt(Math.round(l.v))}${l.r.concepto ? ' <span style="color:var(--text3)">· ' + l.r.concepto + '</span>' : ''}`),
       'Si el aporte o retiro existe con otra fecha o monto, corregilo; si no, cargalo: así coincide con el extracto.');
@@ -13784,7 +13922,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       <div class="section-title" style="margin-bottom:8px">Gasto familiar · ${label}</div>
       <table class="tbl-compacta"><thead><tr><th>Cuenta</th><th class="num">Gasto</th></tr></thead><tbody>
         ${_gfCtas.filter(x => x.v > 0.5).map(x => `<tr><td>${x.n}</td><td class="num" style="color:var(--usa)">−${$m(x.v)}</td></tr>`).join('') || '<tr><td colspan="2" style="color:var(--text3)">Sin gasto en el mes</td></tr>'}
-        <tr style="${OFF_TOT_CSS}"><td>Total del mes</td><td class="num">−${$m(GF)}</td></tr>
+        <tr style="${OFF_TOT_CSS}"><td>Total del mes</td><td class="num">${GF >= 0.5 ? '−' + $m(GF) : '—'}</td></tr>
       </tbody></table>
       <p style="font-size:10px;color:var(--text3);margin:5px 0 0">Lo que salió de las cuentas operativas que no es un cobro o pago de un activo, una compra, un traspaso entre cuentas propias ni un movimiento con otro titular.</p>
     </div>`;
@@ -13800,6 +13938,8 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         ${_pf('± Movimientos con otros titulares', OT, _T.ot.length ? _top(_T.ot) : '')}
         ${COMP > 0.5 ? _pf('+ ' + _comprasMes.map(c => c.nom).join(', ') + ': entra a su valor', COMP, '') : ''}
         ${COMP > 0.5 ? _pf('− Pagado en el mes por la compra', PAGOS, PAGOS ? _top(_T.compra) : 'sin pagos en el mes', false) : ''}
+        ${COMP < 0.5 && Math.abs(PAGOS) > 0.5 ? _pf('− Auto entregado como parte de pago', PAGOS, _top(_T.compra), false) : ''}
+        ${Math.abs(VENR) > 0.5 ? _pf('± Autos entregados por otro valor que el del año', VENR, _top(_venI), false) : ''}
         ${_pf('− Gasto familiar', -GF, '')}
         ${Math.abs(CRED) > 0.5 ? _pf('± Crédito de las cuentas operativas', CRED, CRED < 0 ? 'subió la deuda de tarjetas o descubierto' : 'se pagó deuda de tarjetas o descubierto') : ''}
         ${_pf('± Entradas y salidas de capital', CAP, _T.cap.length ? _top(_T.cap) : '', false)}
@@ -13810,7 +13950,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     </div>`;
   // el mes en breve: sólo hechos, con números que salen del puente
   const _breve = [
-    patPrev ? `El patrimonio cerró en <b>${$m(patTotal)}</b>, ${sg(varMes)}${$m(Math.abs(varMes))} contra el mes anterior (${sg(varMes)}${Math.abs(varPct).toFixed(1).replace('.', ',')}%). El resultado de los activos fue ${sg(_resM.total)}${$m(Math.abs(_resM.total))} y el gasto familiar, −${$m(GF)}.` : null,
+    patPrev ? `El patrimonio cerró en <b>${$m(patTotal)}</b>, ${sg(varMes)}${$m(Math.abs(varMes))} contra el mes anterior (${sg(varMes)}${Math.abs(varPct).toFixed(1).replace('.', ',')}%). El resultado de los activos fue ${sg(_resM.total)}${$m(Math.abs(_resM.total))} y ${GF >= 0.5 ? 'el gasto familiar, −' + $m(GF) : 'no hubo gasto familiar'}.` : null,
     COMP > 0.5 ? `Entró ${_comprasMes.map(c => `<b>${c.nom}</b> (${$m(c.v)})`).join(', ')}${Math.abs(PAGOS) > 0.5 ? `; en el mes se pagaron ${$m(-PAGOS)}` : ''}. La compra no cambia el patrimonio: sube propiedades y baja lo pagado en los bancos.` : null,
     (() => { const vT = bancosMes - bancosPrev; return `Los bancos ${vT >= 0 ? 'subieron' : 'bajaron'} <b>${$m(Math.abs(vT))}</b> (de ${$m(bancosPrev)} a ${$m(bancosMes)}).`; })(),
   ].filter(Boolean);
@@ -13868,18 +14008,31 @@ const FO_TITULARES = ['JC','FC','FCC','MFL','YAC','M','G','H'];
 
 // Dispatcher de Reportes: Mensual · Semestral (S1/S2) · Anual — un solo motor para los tres.
 async function generarReporte() {
+  await _generarReporte0();   // v276 — al terminar, formato uniforme
+  _normRep(document.getElementById('rep-contenido'));
+}
+async function _generarReporte0() {
   const tit = document.getElementById('rep-cliente')?.value;
   const cont = document.getElementById('rep-contenido');
   if (!cont) return;
   if (!tit) { cont.innerHTML = '<p style="color:var(--text3)">Elegí un cliente para generar el informe.</p>'; return; }
   const _per = document.getElementById('rep-periodo')?.value || '';
   let _x;
+  /* v276 — sólo períodos CERRADOS enteros (ver ultimoMesCerrado) y nunca el patrimonio de un cliente que ya no tiene */
+  await ultimoMesCerrado();
+  { let y = null, mF = null, que = '';
+    if ((_x = _per.match(/^M-(\d{4})-(\d{1,2})$/))) { y = +_x[1]; mF = +_x[2]; que = 'El mensual de ' + String(MESNOM[mF]).toLowerCase() + ' ' + y; }
+    else if ((_x = _per.match(/^T-(\d{4})-([1-4])$/))) { y = +_x[1]; mF = 3 * +_x[2]; que = 'El trimestral T' + _x[2] + ' ' + y; }
+    else if ((_x = _per.match(/^A-(\d{4})$/))) { y = +_x[1]; mF = 12; que = 'El anual ' + y; }
+    const _sp = REP_SIN_PATRIMONIO[tit];
+    if (y && _sp && y >= _sp.desde) return _repBloqueo(cont, _sp.txt);
+    if (y && !_mesCerrado(y, mF)) return _repBloqueo(cont, `${que} se genera cuando ${String(MESNOM[mF]).toLowerCase()} ${y} esté cerrado (todo cargado). Último mes cerrado: ${_cierreUlt < 0 ? 'ninguno' : _nomMesIdx(_cierreUlt)}. Los meses se cierran en Aportes → "Meses cerrados".`); }
   if ((_x = _per.match(/^M-(\d{4})-(\d{1,2})$/))) return generarReportePeriodo(tit, +_x[1], +_x[2], +_x[2], MESNOM[+_x[2]]+' '+_x[1], 'mes');
   /* v256 — PERÍODO EN CURSO (auditoría 30/10). El anual o el S2 del año en curso decían "al 31/12" con datos hasta el
      último mes cerrado. Ahora el período se corta en el último mes cerrado y el título lo dice ("hasta septiembre"). */
   const _hoy = new Date(), _uY = _hoy.getMonth() === 0 ? _hoy.getFullYear() - 1 : _hoy.getFullYear(), _uM = _hoy.getMonth() === 0 ? 12 : _hoy.getMonth();
-  const _corta = (y, m1, m2, lbl, corto, nom) => { if (y === _uY && m2 > _uM && _uM >= m1) { m2 = _uM; lbl += ' · hasta ' + String(MESNOM[_uM]).toLowerCase(); }
-    return generarInforme(tit, y, m1, m2, lbl, corto, nom); };
+  /* v276 — ya no se corta en el mes en curso: un período sin cerrar no se genera (arriba) */
+  const _corta = (y, m1, m2, lbl, corto, nom) => generarInforme(tit, y, m1, m2, lbl, corto, nom);
   if ((_x = _per.match(/^A-(\d{4})$/)))
     return _corta(+_x[1], 1, 12, 'Ejercicio ' + _x[1], _x[1], 'ejercicio');
   if ((_x = _per.match(/^T-(\d{4})-([1-4])$/))) {
@@ -13919,13 +14072,13 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
      acumulan los meses del año (T1: 3, T2: 6, T3: 9, T4: 12); propiedades, PE y "real contra lo proyectado" con el
      trimestre y el acumulado del año; sin "anualizado ×4". */
   const _TRIM = PER_NOMBRE === 'trimestre', _YTD = _TRIM && M1 > 1;
-  if (!_SOLO) _revIni(); const _RESM = {}, _PUM = [];   // _PUM: el puente de cada mes
+  if (!_SOLO) _revIni(); if (!_SOLO) window._revAcc = {}; const _RESM = {}, _PUM = [];   // _PUM: el puente de cada mes · v276 — _revAcc
   const _GFP = await (async () => { const out = { tot: 0, ctas: [], mes: {}, ant: {}, totAnt: 0 }, _c = {};
     if (_SOLO) return out;
     try { for (let m = M1; m <= M2; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_pu'); const u = window._ultMensual || {};
         out.mes[m] = u.GF || 0; out.tot += u.GF || 0; (u.gfCtas || []).forEach(x => { if (x.v > 0) _c[x.n] = (_c[x.n] || 0) + x.v; });
         _PUM.push({ m, prev: u.patPrev || 0, fin: u.patTotal || 0, res: u.RES || 0, ot: u.OT || 0, comp: u.COMP || 0, pag: u.PAGOS || 0, cap: (u.CAP || 0) + (u.TRA || 0), gf: u.GF || 0, cred: u.CRED || 0, resid: u.RESID || 0,
-          otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); }
+          ven: u.VENR || 0, venI: u.venItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); }
       if (_YTD) for (let m = 1; m < M1; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_gf'); const u = window._ultMensual || {}; out.ant[m] = u.GF || 0; out.totAnt += u.GF || 0; }
       out.ctas = Object.entries(_c).map(([n, v]) => ({ n, v })).sort((a, b) => b.v - a.v);
     } catch (e) { console.warn('gasto familiar:', e.message); }
@@ -14464,8 +14617,9 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
   const _top4 = arr => { const g = {}; arr.forEach(x => { g[x.n] = (g[x.n] || 0) + x.v; }); return Object.entries(g).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1])).slice(0, 4).map(([n, v]) => `${n} ${v >= 0 ? '+' : '−'}$${fmt(Math.round(Math.abs(v)))}`).join(' · '); };
   const _pRow = (t, v, det) => `<tr><td>${t}${det ? `<div style="font-size:9.5px;color:var(--text3);line-height:1.3">${det}</div>` : ''}</td><td class="num" style="color:${_cv(v)};white-space:nowrap">${Math.abs(v) < 0.5 ? '—' : $s(v)}</td></tr>`;
   const _incNombres = [...incorporaciones.det, ..._incBkDet].filter(x => x.de !== 'afuera').map(x => `${x.n} ${x.v >= 0 ? '+' : '−'}${fmt(Math.round(Math.abs(x.v)))}`);
-  if (Math.abs(_pResid) > Math.max(1000, patrimonioActual * 0.001)) _rev(`El puente del ${PER_NOMBRE} no cierra por ${$s(_pResid)}`,
-    ['En el informe sale como "± Otros movimientos". Es la suma de lo que no cierra en cada mes: ' + _PUM.map(x => MESNOM[x.m] + ' ' + $s(x.resid)).join(' · ')],
+  if (Math.abs(_pResid) >= 1 || _PUM.some(x => Math.abs(x.resid) >= 1)) _rev(`El puente del ${PER_NOMBRE} no cierra por ${$s(_pResid)}`,
+    ['En el informe sale como "± Otros movimientos". Mes por mes: ' + _PUM.filter(x => Math.abs(x.resid) >= 1).map(x => MESNOM[x.m] + ' ' + $s(x.resid)).join(' · ')
+      + (Math.abs(patrimonioActual - (_PUM.length ? _PUM[_PUM.length - 1].fin : patrimonioActual)) >= 1 ? ' · diferencia entre el cierre del último mes y el del período ' + $s(patrimonioActual - _PUM[_PUM.length - 1].fin) : '')],
     'El detalle de cada mes está en los avisos de abajo (aportes y retiros sin transferencia, entradas sin explicar, cobros de PE sin cuenta, compras sin pago).');
   const _puenteS = `<div class="card no-corta" style="margin-bottom:12px">
       <div class="section-title" style="font-size:14px;margin-bottom:8px">Puente del ${PER_NOMBRE} <span style="font-weight:400;font-size:10px;opacity:.85">· la suma de los puentes de cada mes</span></div>
@@ -14478,6 +14632,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         ${Math.abs(_S('comp')) > 0.5 ? _pRow('+ Compras: entran a su valor', _S('comp'), '') : ''}
         ${Math.abs(_S('comp')) > 0.5 ? _pRow('− Pagado por las compras', _S('pag'), _top4([].concat(..._PUM.map(x => x.compI)))) : ''}
         ${Math.abs(_S('cap')) > 0.5 ? _pRow('± Entradas y salidas de capital', _S('cap'), _top4([].concat(..._PUM.map(x => x.capI)))) : ''}
+        ${Math.abs(_S('ven')) > 0.5 ? _pRow('± Autos entregados por otro valor que el del año', _S('ven'), _top4([].concat(..._PUM.map(x => x.venI)))) : ''}
         ${_pRow('− Gasto familiar', -_S('gf'), '')}
         ${Math.abs(_S('cred')) > 0.5 ? _pRow('± Crédito de las cuentas operativas', _S('cred'), '') : ''}
         ${Math.abs(_pResid) > 0.5 ? _pRow('± Otros movimientos', _pResid, '') : ''}
@@ -14518,7 +14673,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
     </div>`;
   // Deuda: créditos de las cuentas
   const _dLin = bancosDietz.filter(d => (d.cBeg || 0) > 0.5 || (d.cEnd || 0) > 0.5);
-  _rev('Créditos sin tasa cargada', _dLin.map(d => d.nombre), 'En el informe la tasa y el costo salen con "—".');
+  _rev('Créditos sin tasa cargada', _dLin.filter(d => d.b && (d.b.tasa_credito == null || d.b.tasa_credito === '')).map(d => d.nombre), 'Se carga en Bancos → la cuenta → Crédito: tasa, vencimiento y garantía. En el informe sale "—" mientras no esté.');
   _rev('Sin fecha de compra (se tomaron como comprados en el período)', _sinFechaList, `Si se compraron después del ${_ultDia(ANIO, M2)}/${_pad(M2)}, cargá la fecha y salen del informe.`);
   const _deudaS = !_dLin.length && !prestamos.length ? '' : `<div class="card no-corta" style="margin-bottom:12px">
       <div class="section-title" style="font-size:14px;margin-bottom:8px">Deuda</div>
@@ -14637,6 +14792,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
       </tbody></table>
       <p style="font-size:10px;color:var(--text3);margin:6px 0 0">Resultado económico = rentas netas, rendimiento de las cuentas, PE, gastos de autos y sociedades, más la revaluación de propiedades y autos. Rentabilidad = resultado económico ÷ patrimonio al inicio del año, ajustado por lo que entró o salió (Dietz). No descuenta el gasto familiar.</p>
     </div>`;
+  _revFlush();   // v276 — los avisos de los meses, juntados por problema y por cuenta
   cont.innerHTML = `${_avisoAnioCerrado(ANIO, bancosR.data)}${_revHTML()}
     <style>
       .rep-doc{--esp:#2f9e63;--usa:#c0605f;--navy:#0f2a43;--gold:#A8842F;font-size:11px;}
@@ -14727,7 +14883,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         ${/* v257 — Var. período = actual − cierre − compras/aportes − incorporaciones (Timoteo, 30/10: comprar una propiedad no es
              ganancia: sube propiedades y baja bancos; un cambio de titular tampoco). Es lo que ganó o perdió cada tipo. */''}
         ${clases.map(c=>{const vs=c.act-c.cie-c.ap-(c.inc||0), vh=c.act-c.inv; const _sg=(v)=>Math.abs(v)<0.5?'<span style="color:var(--text3)">—</span>':`<span style="color:${v>0?'var(--esp)':'var(--usa)'}">${v>0?'+':'−'}$${fmt(Math.abs(v))}</span>`; return `<tr><td>${c.n}</td><td class="num">$${fmt(c.cie)}</td><td class="num">${_sg(c.ap)}</td>${_hayInc?`<td class="num">${_sg(c.inc||0)}</td>`:''}<td class="num">$${fmt(c.act)}</td><td class="num" style="color:${vs>=0?'var(--esp)':'var(--usa)'}">${vs>=0?'+':''}$${fmt(vs)}</td></tr>`}).join('')}
-        <tr style="${OFF_TOT_CSS}"><td>Total</td><td class="num">$${fmt(totCie)}</td><td class="num">—</td>${_hayInc?`<td class="num">${_incTot>=0?'+':'−'}$${fmt(Math.abs(_incTot))}</td>`:''}<td class="num">$${fmt(patrimonioActual)}</td><td class="num" style="color:${_varGen>=0?'var(--esp)':'var(--usa)'}">${_varGen>=0?'+':''}$${fmt(_varGen)}</td></tr>
+        <tr style="${OFF_TOT_CSS}"><td>Total</td><td class="num">$${fmt(totCie)}</td><td class="num">—</td>${_hayInc?`<td class="num">${_incTot>=0?'+':'−'}$${fmt(Math.abs(_incTot))}</td>`:''}<td class="num">$${fmt(patrimonioActual)}</td><td class="num" style="color:${_varGen>=0?'var(--esp)':'var(--usa)'}">${_varGen>=0?'+':'−'}$${fmt(Math.abs(_varGen))}</td></tr>
         </tbody></table></div>
       <p style="color:var(--text3);font-size:10px;margin-top:5px">Var. período = lo que ganó o perdió cada tipo: no cuenta las compras ni los traspasos (columna "compras, aportes y cobros", que suma cero entre tipos)${_hayInc ? ' ni lo que entró o salió del patrimonio sin ser resultado (activos que cambiaron de titular, plata de otros titulares)' : ''}. En bancos incluye el gasto familiar.</p>
     </div>
@@ -16569,6 +16725,26 @@ async function editarValorProp(id, nombre, valorActual) {
   await loadPropiedades();
 }
 
+/* v276 — FORMATO UNIFORME EN LOS INFORMES (Timoteo, 04/12: "quiero que sea todo igual"). Después de dibujar un informe se
+   normaliza el texto: el signo va antes del símbolo y es el menos tipográfico (−$1,234; nunca $-1,234 ni -$1,234), un cero
+   no lleva signo, y los porcentajes van con coma decimal y sin espacio (−2,1%). En las celdas de números, un importe con
+   signo explícito sale verde si es + y rojo si es −, salvo que la celda ya tenga su color. */
+function _normRep(root) {
+  if (!root) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.parentElement && /^(STYLE|SCRIPT|TEXTAREA|INPUT)$/.test(n.parentElement.tagName)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const ns = []; while (w.nextNode()) ns.push(w.currentNode);
+  ns.forEach(n => { let t = n.nodeValue, o = t;
+    t = t.replace(/[+\u2212-]?(US)?\$\s?-(?=\d)/g, (m, us) => '\u2212' + (us || '') + '$')
+         .replace(/(^|[^\w\u2212+])-((US)?\$)(?=\d)/g, '$1\u2212$2')
+         .replace(/(US)?\$\u2212(?=\d)/g, (m, us) => '\u2212' + (us || '') + '$')
+         .replace(/[+\u2212]((US)?\$)0(?!\d|[.,]\d)/g, '$10')
+         .replace(/(^|[^\w.,\d])([+\u2212-]?)(\d{1,3}(?:\.\d+)?)\s?%/g, (m, pre, sg, num) => pre + (sg === '-' ? '\u2212' : sg) + num.replace('.', ',') + '%')
+         .replace(/(^|[^\w.,\d])-(\d+(?:,\d+)?%)/g, '$1\u2212$2');
+    if (t !== o) n.nodeValue = t; });
+  root.querySelectorAll('td.num, .num').forEach(td => {
+    if (td.closest('.no-pdf') || td.style.color || td.querySelector('[style*="color"]')) return;
+    const x = td.textContent.trim(); if (/^\u2212(US)?\$?\d/.test(x)) td.style.color = 'var(--usa)'; else if (/^\+(US)?\$?\d/.test(x) && !/^\+(US)?\$?0(?![\d.,])/.test(x)) td.style.color = 'var(--esp)'; });
+}
 function fmt(n) {
   if (!n && n !== 0) return '—';
   return parseFloat(n).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
@@ -20707,7 +20883,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261203-275';
+const APP_VERSION = '20261204-276';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
