@@ -3782,6 +3782,7 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
             <div><label class="fld">Tipo de reporte</label><select class="fld" id="rep-tipo" onchange="repTipoChange()">
               <option value="mensual">Mensual</option><option value="trimestral">Trimestral</option><option value="anual">Anual</option></select></div>
             <div><label class="fld">Período</label><select class="fld" id="rep-periodo" onchange="generarReporte()"></select></div>
+            <div><label class="fld">Hoja</label><select class="fld" id="rep-hoja"><option value="h">Horizontal</option><option value="v">Vertical</option></select></div>
             <button class="btn-primary" style="width:auto;padding:9px 18px;align-self:flex-end" onclick="exportarReportePDF()">🖨 Imprimir</button>
           </div>
         </div>
@@ -8595,7 +8596,7 @@ async function cmLineas(anio, mes) {
           cuenta = aCuenta(rRenta);
         } else cuenta = aCuenta(ef);
         lineas.push({ cuenta, neto, t, act: a, rubro: c, grupo: gr.g, dir: LK_COBRO.has(c) ? 'cobro' : 'pago',
-                      usd: Math.abs(usd), v: n.v, mon: n.mon, origen: exc ? 'Excepción' : (reg ? 'Regla' : '') });
+                      usd: Math.abs(usd), v: n.v, mon: n.mon, origen: exc ? 'Excepción' : (reg ? 'Regla' : ''), mov: m });
       }));
     });
   }
@@ -9234,6 +9235,14 @@ async function toggleOperativa(id, actual) {
 
 // Export a PDF de Reportes y de Estados Financieros. Un solo motor: cambia el contenedor,
 // el título y el subtítulo; el CSS de impresión es el mismo.
+/* v278 — NOMBRE DEL ARCHIVO (Timoteo, 09/12): "Octubre - FC" · "T3 - FC" · "Anual - FC". */
+function _nombreArchRep(cod, per) {
+  let x;
+  if ((x = per.match(/^M-(\d{4})-(\d{1,2})$/))) return MESNOM[+x[2]] + ' - ' + cod;
+  if ((x = per.match(/^T-(\d{4})-([1-4])$/))) return 'T' + x[2] + ' - ' + cod;
+  if ((x = per.match(/^A-(\d{4})$/))) return 'Anual - ' + cod;
+  return undefined;
+}
 async function exportarReportePDF() {
   const cli = document.getElementById('rep-cliente');
   if (!cli || !cli.value) return toast('Elegí un cliente y generá el informe primero', 'error');
@@ -9247,7 +9256,8 @@ async function exportarReportePDF() {
       if (tipo === 'anual') return 'Informe Anual';
       return 'Informe Periódico'; })(),
     subtitulo: (window._repTitulo || 'Informe').replace(/^Informe (Mensual )?· /, ''),   // v261 — el título ya dice "Informe Mensual" (Timoteo, 04/11)
-    horizontal: REP_HORIZONTAL,   // v261 — boceto apaisado
+    horizontal: ((document.getElementById('rep-hoja') || {}).value || 'h') !== 'v',   // v278 — horizontal o vertical (Timoteo, 09/12)
+    archivo: _nombreArchRep(cli.value, (document.getElementById('rep-periodo') || {}).value || ''),
     vacio: 'Generá el informe primero',
   });
 }
@@ -10328,6 +10338,17 @@ async function _exportarPDF(opt) {
     .card > p:last-child,.nota-pie{page-break-before:avoid;break-before:avoid;}
     .no-corta{page-break-inside:avoid;break-inside:avoid;}
     @media print{body{padding:0;width:auto;margin:0;}}
+    ${opt.horizontal ? '' : [
+      /* v278 — HOJA VERTICAL (Timoteo, 09/12). Misma información, otra grilla: hoja 1 con los KPI, el puente a todo el ancho,
+         por tipo de activo junto al mes en breve y lo que entró y salió junto al gasto familiar. Propiedades e inversión,
+         y deuda y autos, van uno debajo del otro; PE y tarjetas siguen de a dos. */
+      '.m-kpi5 .rep-kpi,.m-kpi5 > *{padding:10px 6px!important}',
+      '.m-kpi5 .v,.m-kpi5 [style*="font-size:28px"],.m-kpi5 [style*="font-size:26px"],.m-kpi5 [style*="font-size:24px"]{font-size:19px!important}',
+      '.m-g3{grid-template-columns:1fr!important;gap:10px!important}',
+      '.m-g3 > :nth-child(2),.m-g3 > :nth-child(3){display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}',
+      '.m-g3 > :nth-child(2) > *,.m-g3 > :nth-child(3) > *{margin:0!important}',
+      '.m-g2a,.m-g2b{grid-template-columns:1fr!important}'
+    ].join('')}
   </style></head><body>
   <div class="hdr"><div style="display:flex;align-items:center;gap:12px"><img src="${OFFIDA_LOGO}" style="height:54px;width:auto"><div><div style="font-family:Georgia,'Times New Roman',serif;font-size:22px;letter-spacing:3px;color:#A8842F;font-weight:700;line-height:1">OFFIDA</div><h1 style="font-size:18px;margin:3px 0 0">${opt.titulo}</h1><div style="color:var(--text3);font-size:12px">${cliNom} \u00b7 ${opt.subtitulo} \u00b7 Cifras en USD</div></div></div></div>${/* v260 — sin la fecha de generado (Timoteo, 03/11): el período ya está en el subtítulo */''}
   ${htmlBody}
@@ -10356,7 +10377,7 @@ async function _exportarPDF(opt) {
     /* AJUSTE: la hoja fija y los bloques "junto" tienen que entrar en una hoja; un bloque que se pasa por poco (hasta 25 %)
        también se achica en vez de partirse. Achicar = dibujarlo más ancho y después reducir la imagen (como el zoom de antes). */
     function ajustar(bs, altoHdr) {
-      var lim = PAG_MM * 0.975 / MM;   // alto útil en px a escala 1 · v277 — 2,5 % de margen
+      var lim = PAG_MM * 0.99 / MM;   // alto útil en px a escala 1 · v277 — 2,5 % de margen
       bs.forEach(function (el, i) { var h = alto(el), base = (i === 1 && altoHdr) ? lim - altoHdr : lim;
         var fija = el.matches('.hoja-fija,.junto');
         if (!(fija ? h > base : (h > base && h <= base / 0.75))) return;
@@ -10386,15 +10407,15 @@ async function _exportarPDF(opt) {
       for (var i = 0; i < bs.length; i++) {
         var el = bs[i], z = el._z || 1, r = el.getBoundingClientRect(), y0 = r.top + top0, y1 = r.bottom + top0, hmm = (y1 - y0) * z * MM;
         if (forzado(el) || (el.matches('.hoja-fija') && i > 1)) nueva();
-        var resto = PAG_MM * 0.975 - usado - (hojas[hojas.length - 1].length ? GAP_MM : 0);   // v277 — margen: lo medido y lo dibujado difieren unos mm
+        var resto = PAG_MM * 0.99 - usado - (hojas[hojas.length - 1].length ? GAP_MM : 0);   // v277 — margen: lo medido y lo dibujado difieren unos mm
         /* un título se queda con lo que sigue */
         if (el.matches('.rep-h2,.section-title,h2,h3') && bs[i + 1]) { var rn = bs[i + 1].getBoundingClientRect(), hn = Math.min((rn.bottom - rn.top) * (bs[i + 1]._z || 1) * MM, 45);
-          if (hmm + GAP_MM + hn > resto) { nueva(); resto = PAG_MM * 0.975; } }
+          if (hmm + GAP_MM + hn > resto) { nueva(); resto = PAG_MM * 0.99; } }
         if (hmm <= resto + 0.5) { poner(el, y0, y1, z); continue; }
-        if (hmm <= PAG_MM * 0.975 + 0.5) { nueva(); poner(el, y0, y1, z); continue; }
+        if (hmm <= PAG_MM * 0.99 + 0.5) { nueva(); poner(el, y0, y1, z); continue; }
         /* más alto que una hoja: se parte entre filas o entre cuadros */
         var C = cortesDe(el, z), ini = 0, guard = 0;
-        if (resto < 50) { nueva(); resto = PAG_MM * 0.975; }
+        if (resto < 50) { nueva(); resto = PAG_MM * 0.99; }
         while (ini < C.h - 1 && guard++ < 100) {
           var cab = resto / MM / z, lim2 = ini + cab, corte = null;
           if (lim2 >= C.h) corte = C.h;
@@ -10402,7 +10423,7 @@ async function _exportarPDF(opt) {
             if (corte === null) for (var c2 = C.cand.length - 1; c2 >= 0; c2--) { var yy = C.cand[c2]; if (yy > lim2 || yy <= ini + 30) continue; if (libre(yy, C.duros)) { corte = yy; break; } }
             if (corte === null) corte = lim2; }
           poner(el, y0 + ini, y0 + corte, z); ini = corte;
-          if (ini < C.h - 1) { nueva(); resto = PAG_MM * 0.975; }
+          if (ini < C.h - 1) { nueva(); resto = PAG_MM * 0.99; }
         }
       }
       window._pdfDbg = bs.map(function (e) { return (e.className || e.tagName).toString().slice(0, 30) + ' h=' + Math.round(alto(e)) + ' z=' + (e._z || 1).toFixed(2) + (forzado(e) ? ' F' : ''); });
@@ -10440,18 +10461,31 @@ async function _exportarPDF(opt) {
         await new Promise(function (r) { setTimeout(r, 150); });
         var J = LIB.jspdf.jsPDF, doc = new J({ orientation: HORIZ ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
         var pagW = HORIZ ? 297 : 210, pagH = HORIZ ? 210 : 297, x0 = document.body.getBoundingClientRect().left + window.scrollX;
-        var winW = Math.max(document.documentElement.scrollWidth, Math.ceil(W / 0.55) + 40), winH = document.documentElement.scrollHeight;
+        var winW = Math.max(document.documentElement.scrollWidth, Math.ceil(W / 0.55) + 40), winH = document.documentElement.scrollHeight + 120;   // v278 — la copia queda unos px más abajo: sin este margen el final del último trozo se perdía
         est.style.display = 'none';
         for (var i = 0; i < hojas.length; i++) {
           if (i > 0) doc.addPage('a4', HORIZ ? 'landscape' : 'portrait');
           /* trozos seguidos con la misma escala se dibujan juntos (así quedan los márgenes originales entre cuadros) */
           var grupos = [];
           hojas[i].forEach(function (t) { var g = grupos[grupos.length - 1];
-            if (g && g.z === t.z && t.y0 >= g.y1 - 0.5 && t.y0 - g.y1 < 40 && t.el.parentElement === g.par) { g.y1 = t.y1; } else grupos.push({ y0: t.y0, y1: t.y1, z: t.z, par: t.el.parentElement }); });
+            if (g && g.z === t.z && t.y0 >= g.y1 - 0.5 && t.y0 - g.y1 < 40 && t.el.parentElement === g.par) { g.y1 = t.y1; g.ul = t.el; } else grupos.push({ y0: t.y0, y1: t.y1, z: t.z, par: t.el.parentElement, el: t.el, ul: t.el }); });
           var yMm = 10;
           for (var gI = 0; gI < grupos.length; gI++) { var g = grupos[gI], ancho = W / g.z;
-            var cv = await LIB.h2c(document.body, { x: x0, y: g.y0, width: Math.ceil(ancho), height: Math.ceil(g.y1 - g.y0), scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false,
-              windowWidth: winW, windowHeight: winH, scrollX: 0, scrollY: 0, ignoreElements: function (e) { return e.id === 'pdf-estado'; } });
+            /* v278 — LO DIBUJADO, CORRIDO UNOS PX DE LO MEDIDO. La copia que dibuja html2canvas queda 5 a 10 px más abajo
+               que esta ventana: cada hoja arrancaba con el borde del cuadro anterior y perdía el final (el aviso legal salía
+               cortado). Ahora se mide el primer cuadro de cada trozo en la copia y el recorte se corre lo mismo. */
+            g.el.setAttribute('data-pdfg', String(gI)); g.ul.setAttribute('data-pdfu', String(gI));
+            var vivo = g.el.getBoundingClientRect().top + window.scrollY, vivoU = g.ul.getBoundingClientRect().bottom + window.scrollY;
+            var o = { x: x0, y: g.y0, width: Math.ceil(ancho), height: Math.ceil(g.y1 - g.y0), scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false,
+              windowWidth: winW, windowHeight: winH, scrollX: 0, scrollY: 0, ignoreElements: function (e) { return e.id === 'pdf-estado' || e.id === 'pdf-vista'; } };
+            o.onclone = (function (o, gI, vivo, y0, y1, uBot) { return function (d) { var e = d.querySelector('[data-pdfg="' + gI + '"]');
+              if (e) { var dlt = e.getBoundingClientRect().top + (d.defaultView ? d.defaultView.scrollY : 0) - vivo; if (Math.abs(dlt) < 60) { o.y = y0 + dlt;
+                /* y si adentro del trozo la copia es más alta (un párrafo que corta distinto), el recorte se estira */
+                var u = d.querySelector('[data-pdfu="' + gI + '"]'), du = u ? u.getBoundingClientRect().bottom + (d.defaultView ? d.defaultView.scrollY : 0) - vivoU : dlt;
+                if (du > dlt && du - dlt < 40 && Math.abs(y1 - uBot) < 1) o.height = Math.ceil(y1 - y0 + du - dlt); }
+                (window._pdfDlt = window._pdfDlt || []).push([gI, Math.round(dlt * 10) / 10, Math.round(o.height)]); } }; })(o, gI, vivo, g.y0, g.y1, vivoU);
+            var cv = await LIB.h2c(document.body, o);
+            g.el.removeAttribute('data-pdfg'); g.ul.removeAttribute('data-pdfu');
             var hMm = (g.y1 - g.y0) * g.z * MM;
             doc.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 10, yMm, ANCHO_MM, hMm, undefined, 'FAST');
             yMm += hMm + GAP_MM; }
@@ -13131,6 +13165,17 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   let _edHTML = ''; const _edAvisos = [];
   const _trsMes = [];   // v255 — transferencias del período de las cuentas operativas (para justificar TOTAL BANCOS)
   const _lnOtros = [];  // v261 — cobros y pagos de activos de OTROS titulares hechos desde cuentas del cliente (para el puente)
+  /* v278 — Y AL REVÉS: PE, autos y sociedades DEL CLIENTE cobrados o pagados desde la cuenta de OTRO titular (Vannier de H
+     entra a la Galicia de FC; el seguro de la Ferrari de H sale de la JPM 7335 de FC). Del lado de FC ya se veía; del lado
+     de H el cobro o el gasto estaba en el resultado pero la plata no había pasado por sus cuentas. Las propiedades ya
+     estaban (v273, por _porCuenta). */
+  const _lnMios = [];
+  /* v279 — COBRADO O PAGADO EN EFECTIVO (regla o excepción CASH) no pasa por ninguna cuenta. Timoteo, 11/12: los 6.957,50
+     de TGA FINANCIAL FC de octubre "entraron en cash, quedaron en cash y terminaron siendo gastados". Un cobro en efectivo
+     está en el resultado pero no en ningún saldo: se gastó. Un pago en efectivo está en el resultado y no bajó ninguna
+     cuenta: lo puso alguien de afuera. Va como fila propia del puente; si el PE convirtió parte del cobro en otro activo
+     (detalle.conversion), esa parte ya está en movimientos con otros titulares y no se cuenta acá. */
+  const _lnCash = [];
   const _edVig = []; for (let m = m1; m <= m2; m++) _edVig.push(m);
   const _edOn = _edVig.every(m => lkVigente(anio, m)) && _bDat.some(x => x.b.es_operativa === true);
   if (_edOn) {
@@ -13144,7 +13189,15 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         (R.bancos || []).forEach(b => _bn[b.id] = _bNom(b));
         R.lineas.forEach(l => { if (l.cuenta && E[l.cuenta]) E[l.cuenta].lines.push({ ...l, _tc: tcM });
           if (l.cuenta && E[l.cuenta] && l.act && l.act.titular && !titFilter.includes(l.act.titular))
-            _lnOtros.push({ n: l.act.nombre, tit: l.act.titular, v: (l.dir === 'cobro' ? 1 : -1) * Math.abs(Number(l.usd) || 0) }); });
+            _lnOtros.push({ n: l.act.nombre, tit: l.act.titular, v: (l.dir === 'cobro' ? 1 : -1) * Math.abs(Number(l.usd) || 0) });
+          if (!esFO && l.cuenta === '__CASH__' && l.act && titFilter.includes(l.act.titular)) {
+            let u = Math.abs(Number(l.usd) || 0);
+            if (l.t && l.t.key === 'pe' && l.dir === 'cobro') { const mv = l.mov;
+              const cv = mv && mv.detalle ? Number((typeof mv.detalle === 'string' ? JSON.parse(mv.detalle) : mv.detalle).conversion) || 0 : 0; u = Math.max(0, u - cv); }
+            if (u > 0.5) _lnCash.push({ n: l.act.nombre + (l.dir === 'cobro' ? ': cobrado en efectivo y gastado' : ': pagado en efectivo'), v: (l.dir === 'cobro' ? -1 : 1) * u }); }
+          if (!esFO && l.cuenta && l.cuenta !== '__CASH__' && !bancos.some(b => b.id === l.cuenta) && l.act && titFilter.includes(l.act.titular) && l.t && l.t.key !== 'propiedad') {
+            const ob = (R.bancos || []).find(b => b.id === l.cuenta) || (bancosR.data || []).find(b => b.id === l.cuenta);
+            if (ob && !titFilter.includes(ob.titular)) _lnMios.push({ n: l.act.nombre + ': ' + (l.dir === 'cobro' ? 'lo cobró ' : 'lo pagó ') + _bNom(ob) + ' (' + ob.titular + ')', v: (l.dir === 'cobro' ? -1 : 1) * Math.abs(Number(l.usd) || 0) }); } });
         R.trs.forEach(r => [r.banco_origen_id, r.banco_destino_id].forEach(id => { if (id && E[id] && !E[id].trs.some(z => z.id === r.id && z.fecha === r.fecha)) E[id].trs.push({ ...r, _tc: tcM }); }));
       }
       /* v203 — CUENTAS EN PESOS, EN PESOS (Timoteo, 21/09). Una cuenta es ARS si sus
@@ -13232,6 +13285,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         x.det = det;
         x.personales = -(ars ? sinExp / _tcFin : sinExp);
         const variUSD = ars ? vari / _tcFin : vari;
+        (window._edDump = window._edDump || {})[x.b.nombre] = { sA, sC, vari, sinExp, ars, L: L.map(l => [String(l.txt).replace(/<[^>]+>/g, ''), Math.round(l.v * 100) / 100]) };   // v278 — para revisar contra los extractos
         const relevante = Math.abs(variUSD) > _ED_UMBRAL || (Math.abs(sA || 0) > 0.5 && Math.abs(vari) > _ED_PCT * Math.abs(sA));
         if (!relevante) return;
         const pct = Math.abs(sA || 0) > 0.5 ? ` (${vari < 0 ? '−' : '+'}${Math.round(Math.abs(vari) / Math.abs(sA) * 100)} %)` : '';
@@ -13293,6 +13347,15 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   };
   const _T = { ot: [], compra: [], cap: [], tra: [] };
   _trsAll.forEach(r => { const c = _clsT(r); if (c && c.k !== 'propio') _T[c.k].push(c); });
+  /* v278 — UN ACTIVO DEL CLIENTE PAGADO DESDE LA CUENTA DE OTRO TITULAR (Global Seg de H, sep–oct 2026: FC pagó las dos
+     cuotas, 80.000 y 10.000, desde BNY 4976 y JPM 7335). En FC salía como movimiento con otro titular; en H no aparecía y
+     el PE subía sin explicación (puente de H +80.000 en septiembre y +10.000 en octubre). Se toma la transferencia que va
+     afuera, dice "(H)" y nombra un PE del cliente. */
+  if (!esFO) { const _rxTit = new RegExp('\\(' + tit + '\\)', 'i'), _nomsPE = pe.map(x => String(x.nombre || '').toLowerCase()).filter(n => n.length > 3);
+    _trsAll.forEach(r => { const o = r.banco_origen_id; if (!o || _ids.has(o) || r.banco_destino_id || !_bnAll[o]) return;
+      const txt = (r.concepto || '') + ' ' + (r.destino_externo || ''); if (!_rxTit.test(txt)) return;
+      const tl = txt.toLowerCase(); if (!_nomsPE.some(n => tl.includes(n))) return;
+      _T.ot.push({ k: 'ot', v: Math.abs(Number(r.monto_usd) || 0), n: (r.concepto || 'pago') + ': lo pagó ' + _bNom(_bnAll[o]) + ' (' + _bnAll[o].titular + ')' }); }); }
   const _dm = f => String(f).slice(8, 10) + '/' + String(f).slice(5, 7);
   /* v272 — COPROPIEDAD PAGADA POR UNO SOLO (Embajada Chile, FC/FCC, oct 2026: FC pagó los 445.000 desde Itaú). A cada
      copropietario le toca pagar su parte; lo que pagó de más por el otro (o lo que el otro pagó por él) es un movimiento con
@@ -13343,6 +13406,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       if (t) { t._tu = true; _T.tra.push({ v, n: 'salió de ' + _bNom(b || {}) + ' el ' + _dm(a.fecha) + ' y llega a ' + _bNom(_bnAll[t.banco_destino_id] || {}) + ' el ' + _dm(t.fecha) }); return; } }
     _T.cap.push({ v, nota: a.notas || '', n: (v < 0 ? 'retiro de ' : 'aporte a ') + _bNom(b || {}) + (a.detalle ? ' · ' + a.detalle : '') + ' · ' + String(a.fecha).slice(8,10) + '/' + String(a.fecha).slice(5,7) }); });
   _lnOtros.forEach(l => _T.ot.push({ v: l.v, n: l.n + ' (' + l.tit + ')' }));
+  { const _ag = {}; _lnMios.forEach(l => { (_ag[l.n] = _ag[l.n] || { n: l.n, v: 0 }).v += l.v; }); Object.values(_ag).forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push(o); }); }
   _ajenoOT.forEach(o => { if (Math.abs(o.v) > 0.5) _T.ot.push({ v: o.v, n: o.n }); });   // v263
   /* v273 — RENTAS Y GASTOS DE UNA PROPIEDAD DEL CLIENTE QUE PASAN POR LA CUENTA DE OTRO TITULAR (Solar de Terreno de YAC:
      la CI y el IP de octubre salieron de Itaú Fionder, de M). El gasto es del cliente pero la plata no salió de sus bancos:
@@ -13847,18 +13911,22 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   // v277 — función: las tarjetas se leen después. Los movimientos relevantes van fuera de la grilla (cada cuenta es su
   // propio cuadro y el corte de hoja cae entre cuentas); PE y tarjetas, lado a lado.
   const _detalle2F = () => `
-    <div style="display:grid;grid-template-columns:0.85fr 1.15fr;gap:10px;align-items:start">
+    <div class="m-g2a" style="display:grid;grid-template-columns:0.85fr 1.15fr;gap:10px;align-items:start">
       <div>${_tabla(`Propiedades · ${_propsOrd.length}`, ['Propiedad','País','Renta','Gastos e impuestos','Renta neta del mes'], filasProps, `Renta, gastos e impuestos del mes. El valor de las propiedades (tasación de enero de ${anio}) está en la página 1.`)}</div>
       <div>${_invH}</div>
     </div>
     ${_opH}
     ${_edHTML ? `<div class="pgbreak">${_edHTML}</div>` : ''}
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start">
+    ${_tarjHTML ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start">
       <div>${_peMesHTML}</div>
-      <div>${_tarjHTML || ''}</div>
-    </div>`;
-  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR;   // v276 — VENR: autos entregados
-  window._ultMensual = { tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
+      <div>${_tarjHTML}</div>
+    </div>` : (/* v278 — sin tarjetas, deuda y autos suben al lado del PE: si no, autos quedaba solo en la última hoja (H, octubre) */
+      `<div class="m-g2b" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start">
+      ${_peMesHTML ? `<div>${_peMesHTML}</div><div>${_deudaHTML || ''}${_autosHTML || ''}</div>` : `<div>${_deudaHTML || ''}</div><div>${_autosHTML || ''}</div>`}
+    </div>`)}`;
+  const EFE = _lnCash.reduce((t, l) => t + l.v, 0);   // v279
+  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR + EFE;   // v276 — VENR: autos entregados
+  window._ultMensual = { tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, EFE, efeItems: _lnCash, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
   const RESID = patTotal - PUENTE_SUMA; window._ultMensual.RESID = RESID;
   { const _$ = v => (v >= 0 ? '+' : '−') + $m(Math.abs(v));
     /* v276 — NO DIBUJAMOS NÚMEROS (Timoteo, 04/12: "debería dar redondo"): se avisa cualquier diferencia de un dólar o más.
@@ -13930,6 +13998,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         ${COMP > 0.5 ? _pf('− Pagado en el mes por la compra', PAGOS, PAGOS ? _top(_T.compra) : 'sin pagos en el mes', false) : ''}
         ${COMP < 0.5 && Math.abs(PAGOS) > 0.5 ? _pf('− Auto entregado como parte de pago', PAGOS, _top(_T.compra), false) : ''}
         ${Math.abs(VENR) > 0.5 ? _pf('± Autos entregados por otro valor que el del año', VENR, _top(_venI), false) : ''}
+        ${Math.abs(EFE) > 0.5 ? _pf('± Cobrado o pagado en efectivo, fuera de las cuentas', EFE, _top(_lnCash), false) : ''}
         ${_pf('− Gasto familiar', -GF, '')}
         ${Math.abs(CRED) > 0.5 ? _pf('± Crédito de las cuentas operativas', CRED, CRED < 0 ? 'subió la deuda de tarjetas o descubierto' : 'se pagó deuda de tarjetas o descubierto') : ''}
         ${_pf('± Entradas y salidas de capital', CAP, _T.cap.length ? _top(_T.cap) : '', false)}
@@ -13990,14 +14059,14 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   cont.innerHTML = `${_avisoAnioCerrado(anio, bancosR.data)}${_revHTML()}
     <style>.m1 .tbl-compacta td{font-size:12.5px;padding:3.5px 7px}.m1 .tbl-compacta th{font-size:10px;padding:3px 7px}.m1 .section-title{font-size:14px}.m1 p{font-size:11px!important}</style>
     <div class="hoja-fija m1">
-    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px">
+    <div class="m-kpi5" style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px">
       ${kpi('Patrimonio al ' + _pad2(new Date(anio, m2, 0).getDate()) + '/' + _pad2(m2), $m(patTotal), patPrev ? `${sg(varMes)}${$m(Math.abs(varMes))} en el mes (${sg(varMes)}${Math.abs(varPct).toFixed(1).replace('.', ',')}%)` : 'sin mes previo')}
       ${kpi('Resultado del mes', (_resM.total >= 0 ? '+' : '−') + $m(Math.abs(_resM.total)), 'lo que ganaron o perdieron los activos', col(_resM.total))}
       ${kpi('Renta neta del mes', (netaMes >= 0 ? '+' : '−') + $m(Math.abs(netaMes)), 'propiedades: rentas − gastos e impuestos', col(netaMes))}
       ${kpi('Rendimiento inversiones', _rPer == null ? '—' : _pct(_rPer), (_rendTot >= 0 ? '+' : '−') + $m(Math.abs(_rendTot)) + ' en el mes' + (_rYTD != null && m2 > 1 ? ' · ' + _pct(_rYTD) + ' en el año' : ''), _rPer == null ? '' : col(_rPer))}
       ${kpi('Gasto familiar del mes', '−' + $m(GF), _gfAnio != null ? '−' + $m(_gfAnio) + ' en ' + anio : '', 'var(--usa)')}
     </div>
-    <div style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:10px;align-items:start">
+    <div class="m-g3" style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:10px;align-items:start">
       ${_puenteHTML}
       <div>
         ${_cardTorta('Por tipo de activo', filasTipo, TIPOS, patTotal, true)}
@@ -14013,7 +14082,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     </div>
     </div>
     <div class="pgbreak">${_detalle2F()}</div>
-    ${(_deudaHTML || _autosHTML) ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${_deudaHTML}</div><div>${_autosHTML}</div></div>` : ''}
+    ${(_tarjHTML && (_deudaHTML || _autosHTML)) ? `<div class="m-g2b" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${_deudaHTML}</div><div>${_autosHTML}</div></div>` : ''}
     ${_fuentesHTML(anio, m2)}`;
 }
 
@@ -14094,7 +14163,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
     try { for (let m = M1; m <= M2; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_pu'); const u = window._ultMensual || {};
         out.mes[m] = u.GF || 0; out.tot += u.GF || 0; (u.gfCtas || []).forEach(x => { if (x.v > 0) _c[x.n] = (_c[x.n] || 0) + x.v; });
         _PUM.push({ m, prev: u.patPrev || 0, fin: u.patTotal || 0, res: u.RES || 0, ot: u.OT || 0, comp: u.COMP || 0, pag: u.PAGOS || 0, cap: (u.CAP || 0) + (u.TRA || 0), gf: u.GF || 0, cred: u.CRED || 0, resid: u.RESID || 0,
-          ven: u.VENR || 0, venI: u.venItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); out.barras = u.barrasMes || out.barras; }
+          ven: u.VENR || 0, venI: u.venItems || [], efe: u.EFE || 0, efeI: u.efeItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); out.barras = u.barrasMes || out.barras; }
       if (_YTD) for (let m = 1; m < M1; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_gf'); const u = window._ultMensual || {}; out.ant[m] = u.GF || 0; out.totAnt += u.GF || 0; }
       /* v277 — el patrimonio mes a mes (del último mes) y los cuadros de bancos del período entero (Timoteo, 09/12: cobrado,
          pagado, gasto familiar por cuenta, saldo al 1/1 y rendimiento del año salen del mensual y van acá). La corrida del
@@ -14655,6 +14724,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         ${Math.abs(_S('comp')) > 0.5 ? _pRow('− Pagado por las compras', _S('pag'), _top4([].concat(..._PUM.map(x => x.compI)))) : ''}
         ${Math.abs(_S('cap')) > 0.5 ? _pRow('± Entradas y salidas de capital', _S('cap'), _top4([].concat(..._PUM.map(x => x.capI)))) : ''}
         ${Math.abs(_S('ven')) > 0.5 ? _pRow('± Autos entregados por otro valor que el del año', _S('ven'), _top4([].concat(..._PUM.map(x => x.venI)))) : ''}
+        ${Math.abs(_S('efe')) > 0.5 ? _pRow('± Cobrado o pagado en efectivo, fuera de las cuentas', _S('efe'), _top4([].concat(..._PUM.map(x => x.efeI)))) : ''}
         ${_pRow('− Gasto familiar', -_S('gf'), '')}
         ${Math.abs(_S('cred')) > 0.5 ? _pRow('± Crédito de las cuentas operativas', _S('cred'), '') : ''}
         ${Math.abs(_pResid) > 0.5 ? _pRow('± Otros movimientos', _pResid, '') : ''}
@@ -15035,7 +15105,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
 
     ${/* v253 — los dos cuadros de detalle van lado a lado y CHICOS (.rep-mini, Timoteo 28/10): el mensual se cortaba en mayo.
          El mensual lleva más ancho porque tiene más columnas. Si hay uno solo, ocupa todo el ancho. */''}
-    <div class="rep-mini" style="display:grid;grid-template-columns:${(propsHist.length && propsMens.length && ES_ANUAL) ? 'minmax(0,1fr) minmax(0,1fr)' : '1fr'};gap:10px;align-items:start;margin-top:14px">
+    <div class="${_TRIM ? '' : 'rep-mini'}" style="display:grid;grid-template-columns:${(propsHist.length && propsMens.length && ES_ANUAL) ? 'minmax(0,1fr) minmax(0,1fr)' : '1fr'};gap:10px;align-items:start;margin-top:14px">
     ${propsHist.length && ES_ANUAL ? `<div class="card anexo-mv" style="margin:0;padding:8px!important">
       <div class="section-title" style="font-size:14px;margin-bottom:12px">Renta, gastos y renta neta — histórico por año</div>
       <div class="table-wrap"><table>
@@ -15049,7 +15119,10 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         ${(()=>{ const tot=(f,y)=>propsHist.reduce((s,p)=>{const a=propDet[p.id].anual; return s+(a[y]?a[y][f]:0);},0); const gtot=f=>aniosR.reduce((s,y)=>s+tot(f,y),0); const row=(f,lbl)=>`<td style="color:var(--text3);font-weight:600">${lbl}</td>`+aniosR.map(y=>`<td class="num" style="font-weight:600">$${fmt(tot(f,y))}</td>`).join('')+`<td class="num" style="font-weight:700">$${fmt(gtot(f))}</td>`; const netaRow=`<td style="color:var(--text3);font-weight:600">Renta neta</td>`+aniosR.map(y=>{const v=tot('neta',y);return `<td class="num" style="font-weight:600;color:${v>=0?'var(--esp)':'var(--usa)'}">${v>=0?'+':''}$${fmt(v)}</td>`;}).join('')+`<td class="num" style="font-weight:700">$${fmt(gtot('neta'))}</td>`; return `<tr style="border-top:2px solid var(--navy)"><td rowspan="3" style="font-weight:700;vertical-align:top">Total</td>${row('renta','Renta')}</tr><tr>${row('gastos','Gastos')}</tr><tr>${netaRow}</tr>`; })()}
         </tbody></table></div>
     </div>` : ''}
-    ${propsMens.length ? `<div class="card" style="margin:0;padding:8px!important">
+    ${/* v278 — en el TRIMESTRAL no va el detalle mensual de renta y gastos (Timoteo, 09/12: cuadros más legibles). El de M
+         tenía 60 filas y se achicaba hasta no leerse; el cuadro "Propiedades · resultado del trimestre" ya tiene la renta, los
+         gastos y la renta neta del trimestre y del año por propiedad. El mes a mes está en cada mensual. */''}
+    ${(propsMens.length && !_TRIM) ? `<div class="card" style="margin:0;padding:8px!important">
       <div class="section-title" style="font-size:14px;margin-bottom:12px">Renta, gastos y renta neta — mensual ${ANIO}</div>
       <div class="table-wrap"><table>
         <thead><tr><th>Propiedad</th><th>Concepto</th>${mesesR.map(m=>`<th class="num">${mesLbl[m]}</th>`).join('')}<th class="num">Total ${PER_CORTO}</th></tr></thead>
@@ -16488,7 +16561,7 @@ async function renderOrganigramas() {
   const actTodos = [
     ...B.props .filter(p => p.activa !== false && p.vendida !== true).map(x => ({ ...x, _tb:'propiedades'    })),
     ...B.bancos.filter(b => b.activo  !== false).map(x => ({ ...x, _tb:'bancos'         })),
-    ...B.autos .filter(a => a.activo  !== false).map(x => ({ ...x, _tb:'autos'          })),
+    ...B.autos .filter(a => a.activo  !== false && a.vendido !== true).map(x => ({ ...x, _tb:'autos'          })),   // v280 — los autos vendidos o entregados como parte de pago ya no se dibujan (Jeep AB880GN, GLE 53)
     ...B.pe    .filter(e => e.activo  !== false).map(x => ({ ...x, _tb:'private_equity' })),
   ];
   // `en_organigrama = false` saca al activo del dibujo y de nada mas: sigue vivo en
@@ -16805,7 +16878,7 @@ function _svgBarrasMes(_serieMes, _tituloB, _colB) {
 const _REP_UNIF_CSS = `
   .rep-u.rep-u.rep-u table td{font-size:12.5px!important;padding:3px 6px!important;line-height:1.25!important;}
   .rep-u.rep-u.rep-u table th{font-size:10px!important;padding:3px 6px!important;line-height:1.2!important;color:var(--navy,#0f2a43)!important;font-weight:700!important;letter-spacing:.2px;}
-  .rep-u.rep-u.rep-u table th{white-space:normal!important;vertical-align:bottom!important;overflow-wrap:anywhere;}
+  .rep-u.rep-u.rep-u table th{white-space:normal!important;vertical-align:bottom!important;overflow-wrap:normal;word-break:normal;hyphens:none;}
   .rep-u.rep-u.rep-u table td[style*="padding-left:26px"],.rep-u.rep-u.rep-u table td[style*="padding:2px 6px 2px 26px"]{font-size:11px!important;padding-left:22px!important;}
   .rep-u.rep-u.rep-u table td span[style*="font-size:9.5px"],.rep-u.rep-u.rep-u table td div[style*="font-size:9.5px"]{font-size:10px!important;}
   .rep-u.rep-u.rep-u .rep-mini table td,.rep-u.rep-u.rep-u .rep-mini table th{font-size:9px!important;padding:2px 3px!important;}
@@ -20966,7 +21039,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261209-277';
+const APP_VERSION = '20261214-280';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
