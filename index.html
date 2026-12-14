@@ -16570,12 +16570,15 @@ async function renderOrganigramas() {
   const act     = actTodos.filter(a => a.en_organigrama !== false);
   const actOcul = actTodos.filter(a => a.en_organigrama === false);
   const byId = {}; B.socs.forEach(s => byId[s.id] = s);
+  /* v281 — UN ACTIVO EN UNA SOCIEDAD DE OTRO TITULAR (Ferrari de H en JCFC INC, de FC). Timoteo, 14/12: manda el titular
+     del COMPLETO; se dibuja con su titular, con la aclaración de quién lo tiene legalmente. */
+  const _socAjena = a => { const so = a.sociedad_id && byId[a.sociedad_id]; return so && so.titular && so.titular !== a.titular ? so : null; };
   const hijos = {};
   B.socs.forEach(s => { const m = s.sociedad_madre_id; if (m && byId[m]) (hijos[m] = hijos[m] || []).push(s); });
 
   const nodoAct = a => `<div class="org-node ${ORG_CLASES[a._tb].cls}" style="cursor:pointer"
       title="${ORG_CLASES[a._tb].lbl} · clic para ubicarlo en una sociedad o sacarlo del organigrama"
-      onclick="abrirActivoSoc('${a._tb}','${a.id}',event)">${a.nombre}</div>`;
+      onclick="abrirActivoSoc('${a._tb}','${a.id}',event)">${a.nombre}${_socAjena(a) ? `<div style="font-size:9.5px;opacity:.75;font-weight:400;margin-top:2px">legalmente en ${_socAjena(a).nombre} (${_socAjena(a).titular})</div>` : ''}</div>`;
   const nodoSoc = s => `<div class="org-node entity">
       <span style="cursor:pointer" title="Clic para editar la sociedad" onclick="abrirSocEdit('${s.id}',event)">${s.nombre.toUpperCase()} <span style="opacity:.5;font-size:10px">✎</span></span>
       <span style="cursor:pointer;margin-left:6px;opacity:.55" title="Reporte de esta sociedad" onclick="abrirRepSociedad('${s.id}',event)">&#128196;</span>
@@ -16583,7 +16586,7 @@ async function renderOrganigramas() {
   const lista = arr => `<div class="org-lista">${arr.map(nodoAct).join('')}</div>`;
 
   const orgSoc = s => {
-    const propios = act.filter(a => a.sociedad_id === s.id);
+    const propios = act.filter(a => a.sociedad_id === s.id && !_socAjena(a));
     const kids = hijos[s.id] || [];
     let html = `<div class="org-col">${nodoSoc(s)}`;
     if (propios.length) html += lista(propios);
@@ -16600,7 +16603,7 @@ async function renderOrganigramas() {
   ORG_TABS.forEach(({ id, cli, lbl }) => {
     const el = document.getElementById('tree-' + id); if (!el) return;
     const raices  = B.socs.filter(s => s.titular === cli && !(s.sociedad_madre_id && byId[s.sociedad_madre_id]));
-    const sueltos = act.filter(a => !a.sociedad_id && a.titular === cli);
+    const sueltos = act.filter(a => (!a.sociedad_id || _socAjena(a)) && a.titular === cli);
     const ocultos = actOcul.filter(a => a.titular === cli);
     const cols = raices.map(s => `<div class="org-kid">${orgSoc(s)}</div>`);
 
@@ -16617,15 +16620,16 @@ async function renderOrganigramas() {
       `<span style="display:inline-flex;align-items:center;gap:5px;margin-right:12px">
          <span style="width:10px;height:10px;border-radius:2px;background:var(${c.v})"></span>${c.lbl}</span>`).join('');
 
+    const _sinUb = sueltos.filter(a => !a.sociedad_id);   // v281 — los que están en una sociedad de otro titular sí están ubicados
     const cabecera = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:0 4px 10px">
         <div style="font-size:11px;color:var(--text3)">${leyenda}</div>
         <button class="btn-secondary" style="width:auto;padding:5px 12px;font-size:11px" onclick="abrirSocEdit(null,event)">+ Sociedad</button>
       </div>
-      ${sueltos.length ? `<div class="card" style="padding:10px 14px;margin:0 4px 16px;border-color:var(--gold)">
-        <div style="font-size:12px;font-weight:600;color:var(--gold);margin-bottom:4px">${sueltos.length} activo${sueltos.length===1?'':'s'} sin ubicar en la estructura</div>
+      ${_sinUb.length ? `<div class="card" style="padding:10px 14px;margin:0 4px 16px;border-color:var(--gold)">
+        <div style="font-size:12px;font-weight:600;color:var(--gold);margin-bottom:4px">${_sinUb.length} activo${_sinUb.length===1?'':'s'} sin ubicar en la estructura</div>
         <div style="font-size:11px;color:var(--text3);line-height:1.6">
-          ${Object.entries(ORG_CLASES).map(([k,c]) => { const n = sueltos.filter(a=>a._tb===k).length;
+          ${Object.entries(ORG_CLASES).map(([k,c]) => { const n = _sinUb.filter(a=>a._tb===k).length;
             return n ? `<span style="color:var(${c.v})">${n} ${c.lbl.toLowerCase()}</span>` : ''; }).filter(Boolean).join(' · ')}
           — cuelgan directo del cliente, agrupados por país abajo. <b>Clic en cualquiera para meterlo en una sociedad.</b></div>
       </div>` : `<div style="font-size:11px;color:var(--esp);margin:0 4px 16px">Todos los activos de ${lbl} están ubicados en la estructura.</div>`}
@@ -21039,7 +21043,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261214-280';
+const APP_VERSION = '20261214-281';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
