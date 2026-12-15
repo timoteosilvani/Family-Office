@@ -3618,7 +3618,7 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
           </div>
           <div class="modal-footer">
             <button class="btn-secondary" onclick="closeModal('modal-nueva-cuenta')">Cancelar</button>
-            <button class="btn-primary" style="width:auto;padding:10px 24px" onclick="guardarCuentaBanco()">Crear cuenta</button>
+            <button class="btn-primary" id="nc-btn" style="width:auto;padding:10px 24px" onclick="guardarCuentaBanco()">Crear cuenta</button>
           </div>
         </div>
       </div>
@@ -7601,6 +7601,7 @@ function abrirCuentaEdit(id, ev) {
   const maxNro = [...(bancosData||[]), ...(bancosInactivos||[])].reduce((a,x) => Math.max(a, Number(x.nro)||0), 0);
   const t = document.getElementById('nc-title');
   if (t) t.textContent = b ? 'Editar cuenta bancaria' : 'Nueva cuenta bancaria';
+  { const bt = document.getElementById('nc-btn'); if (bt) bt.textContent = b ? 'Guardar cambios' : 'Crear cuenta'; }   // v283 — al editar decía "Crear cuenta" (guardaba bien, pero confundía)
   set('nc-nombre',    b ? b.nombre : '');
   set('nc-nro',       b ? (b.nro ?? '') : maxNro + 1);
   set('nc-titular',   b ? (b.titular || 'FC') : 'FC');
@@ -7620,7 +7621,9 @@ async function guardarCuentaBanco() {
   const titular = document.getElementById('nc-titular').value;
   const pais = document.getElementById('nc-pais').value;
   const es_operativa = document.getElementById('nc-operativa').value === 'true';
-  const dup = [...bancosData, ...bancosInactivos].find(b => Number(b.nro) === nro && b.id !== _ncId);
+  const _yo = [...bancosData, ...bancosInactivos].find(b => b.id === _ncId);
+  // v283 — las dos partes de la JP Morgan (7335 y 1002) comparten el N° 2 a propósito: no es un duplicado
+  const dup = [...bancosData, ...bancosInactivos].find(b => Number(b.nro) === nro && b.id !== _ncId && !(_yo && _jpmParte(_yo) && _jpmParte(b)));
   if (dup && !confirm(`El N° ${nro} ya lo usa "${dup.nombre}". ¿Guardar igual? (los números se pueden reordenar después)`)) return;
 
   const row = { nro, nombre, titular, pais, es_operativa };
@@ -21068,7 +21071,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261215-282';
+const APP_VERSION = '20261215-283';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
