@@ -13976,15 +13976,17 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   // v277 — función: las tarjetas se leen después. Los movimientos relevantes van fuera de la grilla (cada cuenta es su
   // propio cuadro y el corte de hoja cae entre cuentas); PE y tarjetas, lado a lado.
   const _detalle2F = () => `
-    <div class="m-g2a" style="display:grid;grid-template-columns:0.85fr 1.15fr;gap:10px;align-items:start">
+    ${/* v285 — en el trimestral, propiedades e inversión van a todo el ancho: con 7 y 8 columnas a medio ancho los totales se
+       partían y no quedaban abajo de su columna (Timoteo, 16/12) */''}
+    <div class="m-g2a" style="display:grid;grid-template-columns:${_TQ ? '1fr' : '0.85fr 1.15fr'};gap:10px;align-items:start">
       <div>${_tabla(`Propiedades · ${_propsOrd.length}`, _TQ ? ['Propiedad','País','Valor','Renta ' + _QL,'Gastos e imp. ' + _QL,'Renta neta ' + _QL,'Renta neta T1–' + _QL] : ['Propiedad','País','Renta','Gastos e impuestos','Renta neta del ' + _P], filasProps, `Renta, gastos e impuestos del ${_P}.`)}</div>
       <div>${_invH}</div>
     </div>
     ${_opH}
-    ${_edHTML || ''}
-    ${/* v284 — menos hojas (Timoteo, 15/12): PE a todo el ancho; abajo tarjetas | deuda + autos (sin tarjetas: PE | deuda + autos) */''}
-    ${(() => { const der = (_deudaHTML || '') + (_autosHTML || ''); const izq = _tarjHTML || _peMesHTML;
-      return (_tarjHTML ? _peMesHTML : '') + (der ? `<div class="m-g2k" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${izq}</div><div>${der}</div></div>` : izq); })()}`;
+    ${/* v285 — movimientos relevantes en hoja propia; PE, tarjetas, deuda y autos juntos en la última (Timoteo, 16/12) */''}
+    ${_edHTML ? `<div class="pgbreak">${_edHTML}</div>` : ''}
+    <div class="pgbreak">${(() => { const der = (_deudaHTML || '') + (_autosHTML || ''); const izq = _tarjHTML || _peMesHTML;
+      return (_tarjHTML ? _peMesHTML : '') + (der ? `<div class="m-g2k" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${izq}</div><div>${der}</div></div>` : izq); })()}</div>`;
   const EFE = _lnCash.reduce((t, l) => t + l.v, 0);   // v279
   const DESF = _lnDesf.reduce((t, l) => t + l.v, 0);   // v282
   const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR + EFE + DESF;   // v276 — VENR: autos entregados
@@ -14151,7 +14153,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       ${kpi('Patrimonio al ' + _pad2(new Date(anio, m2, 0).getDate()) + '/' + _pad2(m2), $m(patTotal), patPrev ? `${sg(varMes)}${$m(Math.abs(varMes))} en el ${_P} (${sg(varMes)}${Math.abs(varPct).toFixed(1).replace('.', ',')}%)` : 'sin mes previo')}
       ${kpi('Resultado del ' + _P, (_resM.total >= 0 ? '+' : '−') + $m(Math.abs(_resM.total)), 'lo que ganaron o perdieron los activos', col(_resM.total))}
       ${kpi('Renta neta del ' + _P, (netaMes >= 0 ? '+' : '−') + $m(Math.abs(netaMes)), 'propiedades: rentas − gastos e impuestos', col(netaMes))}
-      ${kpi('Rendimiento inversiones', _rPer == null ? '—' : _pct(_rPer), (_rendTot >= 0 ? '+' : '−') + $m(Math.abs(_rendTot)) + ' en el ' + _P + (m2 > 1 ? ' · ' + (_rendYTD >= 0 ? '+' : '−') + $m(Math.abs(_rendYTD)) + (_rYTD != null ? ' (' + _pct(_rYTD) + ')' : '') + ' en el año' : ''), _rPer == null ? '' : col(_rPer))}
+      ${kpi('Rendimiento inversiones', _rPer == null ? '—' : _pct(_rPer), (_rendTot >= 0 ? '+' : '−') + $m(Math.abs(_rendTot)) + ' en el ' + _P + (m2 > 1 ? '<br>' + (_rendYTD >= 0 ? '+' : '−') + $m(Math.abs(_rendYTD)) + (_rYTD != null ? ' (' + _pct(_rYTD) + ')' : '') + ' en el año' : ''), _rPer == null ? '' : col(_rPer))}
       ${kpi('Gasto familiar del ' + _P, '−' + $m(GF), _gfAnio != null ? '−' + $m(_gfAnio) + ' en ' + anio : '', 'var(--usa)')}
     </div>
     ${_TQ ? _pag1T() : `<div class="m-g3" style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:10px;align-items:start">
@@ -17000,7 +17002,8 @@ const _REP_UNIF_CSS = `
   .rep-u.rep-u.rep-u .rep-mini table td,.rep-u.rep-u.rep-u .rep-mini table th{font-size:9px!important;padding:2px 3px!important;}
   .rep-u.rep-u.rep-u .rep-mini table th{font-size:8px!important;}
   .rep-u.rep-u.rep-u table tr[style*="--bg3"] > td{background:#e6e6e6!important;}   /* v284 — subtotales con fondo gris (los números mantienen su color) */
-  .rep-u.rep-u.rep-u ul li{margin:1px 0;}`;
+  .rep-u.rep-u.rep-u ul li{margin:1px 0;}
+  .rep-u.rep-u.rep-u td.num{white-space:nowrap;}   /* v285 — el signo no se separa del número */`;
 function _normRep(root) {
   if (!root) return;
   if (!root.querySelector('style[data-rep-unif]')) { const st = document.createElement('style'); st.setAttribute('data-rep-unif', '1'); st.textContent = _REP_UNIF_CSS; root.insertBefore(st, root.firstChild); }
@@ -21157,7 +21160,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261215-284';
+const APP_VERSION = '20261216-285';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
