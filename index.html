@@ -12822,6 +12822,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   /* v261 — EL PE DE CADA MES (antes se usaba el del último mes para todos: una baja como Ashland LOAN, −40.000 en septiembre,
      estaba en el resultado pero no movía el patrimonio, y la "Var. mes" de PE daba siempre "—"). */
   const _peEn = m => pe.reduce((a,p) => { let t = 0; try { t = (m >= 1 ? peCalc(p, anio, null, m) : peCalc(p, anio - 1)).tenencia || 0; } catch(e) {} return a + t*share(p); }, 0);
+  const _peEnUno = (p, m) => { let t = 0; try { t = (m >= 1 ? peCalc(p, anio, null, m) : peCalc(p, anio - 1)).tenencia || 0; } catch(e) {} return t * share(p); };   // v286
   const _peMes = {}; const _peAt = m => (_peMes[m] ??= _peEn(m));
   /* v276 — UN AUTO ENTREGADO EN EL PERÍODO (vendido o parte de pago) está en la apertura y sale al cierre. Antes salía de los
      dos (se filtraba con la fecha de cierre), así que la GLE 53 de H no aparecía en ningún lado y la apertura de octubre de H
@@ -13127,7 +13128,11 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const personales = (cobro - pago) + (ap - re) - (c - a) + ((cred || 0) - (credA || 0));
     /* v246 — en las cuentas de INVERSIÓN el rendimiento va sobre el NETO (cash − crédito) (Timoteo, 23/10): un aporte que
        se usa para pagar el crédito no sube el cash, baja la deuda; sobre el cash se leía como pérdida (2048: −47 % en el año). */
-    const rend = b.es_operativa === true ? (c - a) - (ap - re) : ((c - cred) - (a - credA)) - (ap - re);
+    /* v286 — una renta o un gasto de un activo que entra o sale por una cuenta de INVERSIÓN (Jardines del Golf y Sinfonía de M
+       cobran en la BNY 9218) ya está en el resultado del activo: no es rendimiento de la cuenta. Contado en los dos lados el
+       puente daba de menos (M jul–sep). */
+    const _lkInv = _inv0 ? Object.values(lk).reduce((s, x) => s + x.cobro - x.pago, 0) : 0;
+    const rend = b.es_operativa === true ? (c - a) - (ap - re) : ((c - cred) - (a - credA)) - (ap - re) - _lkInv;
     return { b, i, a, c, cred, credI, credA, ap, re, lk, cobro, pago, personales, rend };
   }).filter(x => Math.abs(x.i)>0.5 || Math.abs(x.a)>0.5 || Math.abs(x.c)>0.5);
 
@@ -13222,9 +13227,12 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
      (detalle.conversion), esa parte ya está en movimientos con otros titulares y no se cuenta acá. */
   const _lnCash = [];
   const _lnDesf = [];   // v282 — rentas que Deconova deposita el mes siguiente
+  const _lnSinCta = [], _lnInvCta = [];   // v286 — chequeo del puente: resultado sin cuenta de pago / pagado desde una cuenta de inversión
   const _edVig = []; for (let m = m1; m <= m2; m++) _edVig.push(m);
   const _edOn = _edVig.every(m => lkVigente(anio, m)) && _bDat.some(x => x.b.es_operativa === true);
-  if (_edOn) {
+  /* v286 — un cliente sin cuentas operativas (YAC) también necesita las líneas del linkeo: lo que otro titular pagó por su
+     Jeep o cobró por él (espejo en "movimientos con otros titulares") y lo cobrado o pagado en efectivo. */
+  if (_edOn || (_edVig.every(m => lkVigente(anio, m)) && !esFO)) {
     try {
       const opIds = new Set(_bDat.filter(x => x.b.es_operativa === true).map(x => x.b.id));
       const E = {}; opIds.forEach(id => E[id] = { lines: [], trs: [] });
@@ -13241,6 +13249,10 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
           // v284 — activo de otro titular cobrado en una cuenta del cliente con un mes de desfase (Arcos de G en la 9716 de FC):
           // la renta del mes todavía no llegó (no cuenta); la del mes anterior sí, y va a movimientos con otros titulares
           if (l.desf === 'pend' && l.cuenta && E[l.cuenta] && l.act && !titFilter.includes(l.act.titular)) return;
+          if (l.act && titFilter.includes(l.act.titular) && l.desf !== 'pend') {   // v286
+            const sv = (l.dir === 'cobro' ? 1 : -1) * (Number(l.usd) || 0), nm = l.act.nombre + ' · ' + String(l.rubro || '').replace(/_/g, ' ') + (m1 !== m2 ? ' · ' + String(MESNOM[m]).slice(0, 3) : '');
+            if (!l.cuenta) _lnSinCta.push({ n: nm, v: sv, act: String(l.act.nombre || '').toLowerCase() });
+            else if (l.cuenta !== '__CASH__' && !E[l.cuenta] && bancos.some(b => b.id === l.cuenta)) _lnInvCta.push({ n: nm + ' · ' + (_bn[l.cuenta] || 'cuenta de inversión'), v: sv }); }
           if (l.cuenta && E[l.cuenta]) E[l.cuenta].lines.push({ ...l, _tc: tcM });
           if (l.cuenta && E[l.cuenta] && l.act && l.act.titular && !titFilter.includes(l.act.titular))
             _lnOtros.push({ n: l.act.nombre, tit: l.act.titular, v: (l.dir === 'cobro' ? 1 : -1) * Math.abs(Number(l.usd) || 0) });
@@ -13343,6 +13355,19 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
           if (out) { d.pago += v; x.pago += v; } else { d.cobro += v; x.cobro += v; } });
         x.det = det;
         x.personales = -(ars ? sinExp / _tcFin : sinExp);
+        /* v286 — DIFERENCIA DE CAMBIO de una operativa en pesos (Galicia AP de H): el bloque se mide en pesos y se pasa a dólares
+           con el tipo de cambio del cierre; el saldo de apertura en dólares está al tipo de cambio del mes anterior. Lo que cambia
+           el saldo en dólares sólo por el tipo de cambio no es gasto ni ingreso: va al puente como renglón propio. */
+        x.fx = ars && x.a != null && x.c != null ? ((x.c || 0) - (x.a || 0)) - vari / _tcFin : 0;
+        /* v286 — cuentas en dólares que tienen saldo en euros, pesos uruguayos o pesos (Vodno en EUR, Itaú Fionder con UYU): lo
+           que cambió el saldo en dólares sólo por el tipo de cambio sale del gasto familiar (o de "entró sin explicar") y va al
+           renglón de diferencia de cambio. Se mide sobre el saldo de apertura en cada moneda. */
+        if (!ars) { const r0 = _movArsAt(x.b.id, m1 - 1), t0 = m1 > 1 ? tcFor(anio, m1 - 1) : tcFor(anio - 1, 12), t1 = tcFor(anio, m2);
+          if (r0 && t0 && t1) { let g = 0;
+            [['ars', 'ars_usd'], ['uyu', 'uyu_usd'], ['eur', 'eur_usd']].forEach(([k, tk]) => {
+              const loc = (Number(r0['invest_account_' + k]) || 0) + (Number(r0['cash_' + k]) || 0) - (Number(r0['credit_' + k]) || 0);
+              const a0 = Number(t0[tk]) || 0, a1 = Number(t1[tk]) || 0; if (Math.abs(loc) > 0.5 && a0 > 0 && a1 > 0) g += loc / a1 - loc / a0; });
+            if (Math.abs(g) > 0.005) { x.fx = g; x.personales += g; } } }
         const variUSD = ars ? vari / _tcFin : vari;
         (window._edDump = window._edDump || {})[x.b.nombre] = { sA, sC, vari, sinExp, ars, L: L.map(l => [String(l.txt).replace(/<[^>]+>/g, ''), Math.round(l.v * 100) / 100]) };   // v278 — para revisar contra los extractos
         const relevante = Math.abs(variUSD) > _ED_UMBRAL || (Math.abs(sA || 0) > 0.5 && Math.abs(vari) > _ED_PCT * Math.abs(sA));
@@ -13402,6 +13427,12 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const cp = _compNom.find(nm => nm && txt.toLowerCase().includes(nm));
     if (cp) return { k: 'compra', v, n: (_comprasMes.find(c => String(c.nom || '').toLowerCase() === cp) || {}).nom || cp };
     if (_rxOT.test(txt)) return { k: 'ot', v, n: (r.concepto || r.destino_externo || r.origen_externo || 'sin concepto') };
+    /* v286 — PAGO DE UN ACTIVO DEL CLIENTE QUE NINGUNA REGLA MANDA A UNA CUENTA (Offida Trust de M, oct 2026: 5.275 de Corpag
+       pagados desde BNY 1479 con una transferencia a Bank United). Ya está en el resultado; contarlo además como salida de
+       capital lo restaba dos veces. Se reconoce por el nombre del activo en la transferencia y el mismo monto (±1 %). */
+    { const tl = txt.toLowerCase(), acts = [...new Set(_lnSinCta.filter(x => !x._tr && x.act && x.act.length > 3 && tl.includes(x.act)).map(x => x.act))];
+      for (const a of acts) { const ls = _lnSinCta.filter(x => x.act === a && !x._tr), tot = ls.reduce((t, x) => t + x.v, 0);
+        if (Math.abs(Math.abs(tot) - Math.abs(v)) <= Math.max(1, Math.abs(v) * 0.01) && Math.sign(tot) === Math.sign(v)) { ls.forEach(x => x._tr = true); return { k: 'propio' }; } } }
     return { k: 'cap', v, n: (oIn ? 'a ' + (r.destino_externo || 'afuera') : 'de ' + (r.origen_externo || 'afuera')) + (r.concepto ? ' · ' + r.concepto : '') + ' · ' + String(r.fecha).slice(8,10) + '/' + String(r.fecha).slice(5,7) };
   };
   const _T = { ot: [], compra: [], cap: [], tra: [] };
@@ -13894,7 +13925,9 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       <td class="num" style="color:var(--text3)">${(patTotal ? t.v/patTotal*100 : 0).toFixed(1)}%</td></tr>`).join('');
 
   // v246 — lo que entró y salió en el mes (realizado)
-  const _resP = await _resultadoPeriodo({ anio, m1, m2, pe, autos, props, titFilter, share, cuentaFO });
+  /* v286 — los gastos de un auto entregado en el período (Jeep de FCC, parte de pago en octubre) están en el resultado hasta
+     que se entrega: si no, lo que pagó otro titular por ese auto quedaba sólo en "movimientos con otros titulares" (FCC −51). */
+  const _resP = await _resultadoPeriodo({ anio, m1, m2, pe, autos: autos.concat(_ventasP.filter(v => !autos.some(a => a.id === v.id))), props, titFilter, share, cuentaFO });
   const _resM = _resultadoHTML(_resP, { rentaNeta: netaMes, rendInv: _rendTot, personales: null /* v261 — va en el cuadro de gasto familiar */, conNoRealizado: false,
     titulo: (esMensual ? 'Resultado del mes · ' : 'Resultado del trimestre · ') + label });
   const frases = [
@@ -13989,13 +14022,41 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
       return (_tarjHTML ? _peMesHTML : '') + (der ? `<div class="m-g2k" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${izq}</div><div>${der}</div></div>` : izq); })()}</div>`;
   const EFE = _lnCash.reduce((t, l) => t + l.v, 0);   // v279
   const DESF = _lnDesf.reduce((t, l) => t + l.v, 0);   // v282
-  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR + EFE + DESF;   // v276 — VENR: autos entregados
-  window._ultMensual = { rPer: _rPer, rendTot: _rendTot, tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, EFE, efeItems: _lnCash, DESF, desfItems: _lnDesf, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
+  const FX = _oper.reduce((t, x) => t + (x.fx || 0), 0);   // v286 — diferencia de cambio de las operativas en pesos
+  const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR + EFE + DESF + FX;   // v276 — VENR: autos entregados
+  window._ultMensual = { rPer: _rPer, rendTot: _rendTot, tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, EFE, efeItems: _lnCash, DESF, desfItems: _lnDesf, FX, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
   const RESID = patTotal - PUENTE_SUMA; window._ultMensual.RESID = RESID;
   { const _$ = v => (v >= 0 ? '+' : '−') + $m(Math.abs(v));
     /* v276 — NO DIBUJAMOS NÚMEROS (Timoteo, 04/12: "debería dar redondo"): se avisa cualquier diferencia de un dólar o más.
        Antes el umbral era el 0,1 % del patrimonio (para M, USD 108.000). En el trimestral y el anual el aviso es uno solo,
        con los meses (abajo, en generarInforme). */
+    /* v286 — CHEQUEO DEL PUENTE (Timoteo, 16/12: "más allá de los 100, quiero que cierre"). Sólo en "Para revisar", nunca en
+       el informe. Parte la diferencia en causas que se pueden medir:
+       1) resultado sin cuenta de pago: un gasto o una renta del COMPLETO que ninguna regla manda a una cuenta. Está en el
+          resultado pero no movió ningún saldo (o lo movió en una cuenta donde cuenta como gasto familiar): la diferencia es
+          el mismo monto con el signo cambiado;
+       2) entró plata sin explicar a una operativa;
+       3) private equity: el valor cambió distinto de aportes − cobros + resultado;
+       lo que queda es lo que todavía no se ubicó. */
+    if (Math.abs(RESID) >= 1 && periodoTxt !== '_pu') {
+      // lo que pagó otro titular y ya está en movimientos con otros titulares (v278: "Global Seg (H)" pagado desde la 4976 de FC) no cuenta
+      const _otTx = _T.ot.map(x => String(x.n || '').toLowerCase());
+      for (let i = _lnSinCta.length - 1; i >= 0; i--) if (_lnSinCta[i]._tr) _lnSinCta.splice(i, 1);   // pagado con una transferencia que lo nombra
+      for (let i = _lnSinCta.length - 1; i >= 0; i--) if (_lnSinCta[i].act && _otTx.some(t => t.includes(_lnSinCta[i].act) && /lo pag/.test(t))) _lnSinCta.splice(i, 1);
+      const _sc = _lnSinCta.reduce((t, x) => t + x.v, 0), _iv = _lnInvCta.reduce((t, x) => t + x.v, 0);
+      const _peDif = pe.map(p => { const mv = ((window._peMovsByPe || {})[p.id] || []).filter(r => +r.anio === anio && +r.mes >= m1 && +r.mes <= m2), sh = share(p);
+          const ap = mv.reduce((t, r) => t + (Number(r.aporte_capital) || 0), 0) * sh, co = mv.reduce((t, r) => t + (Number(r.utilidad) || 0), 0) * sh;
+          const row = _peMov.rows.find(r => r.n === p.nombre), dv = (_peEnUno ? _peEnUno(p, m2) - _peEnUno(p, m1 - 1) : null);
+          if (dv == null || !row) return null; const d = dv - (ap - co + row.enRes); return Math.abs(d) >= 1 ? { n: p.nombre, v: d } : null; }).filter(Boolean);
+      const _pd = _peDif.reduce((t, x) => t + x.v, 0), _resto = RESID - (-_sc) - ENTSIN - _pd;
+      const _li = [`<b>Diferencia del puente: ${_$(RESID)}</b>`];
+      if (_lnSinCta.length) _li.push(`<b>${_$(-_sc)}</b> · resultado sin cuenta de pago (falta la regla o la excepción): ` + _lnSinCta.map(x => `${x.n} ${_$(x.v)}`).join(' · '));
+      if (ENTSIN > 0.5) _li.push(`<b>${_$(ENTSIN)}</b> · entró plata sin explicar: ` + _gfCtas.filter(x => x.v < 0).map(x => `${x.n} ${$m(-x.v)}`).join(' · '));
+      if (_peDif.length) _li.push(`<b>${_$(_pd)}</b> · private equity: el valor cambió distinto de aportes − cobros + resultado: ` + _peDif.map(x => `${x.n} ${_$(x.v)}`).join(' · '));
+      if (_lnInvCta.length) _li.push(`(informativo) pagado o cobrado desde una cuenta de inversión, cuenta dentro de su rendimiento: ` + _lnInvCta.map(x => `${x.n} ${_$(x.v)}`).join(' · ') + ` = ${_$(_iv)}`);
+      _li.push(`<b>${_$(_resto)}</b> · sin ubicar todavía` + (Math.abs(_resto) < 1 ? ' — no queda nada' : ': un traspaso entre cuentas propias sin cargar, una transferencia a otro titular que no lo dice, un saldo o un valor que cambió sin movimiento'));
+      _revM('Chequeo del puente · ' + label, _li, 'Cada renglón en negrita es una parte de la diferencia. Lo que se arregla con un SQL (regla, excepción, transferencia) deja de aparecer acá.');
+    }
     if (Math.abs(RESID) >= 1 && periodoTxt !== '_pu')
       _revM(`El puente no cierra por ${_$(RESID)}`,
         [`En el informe sale como "± Otros movimientos".${ENTSIN > 0.5 ? ` Incluye ${$m(ENTSIN)} que entraron a operativas sin explicar (detalle por cuenta, abajo).` : ''}`],
@@ -14068,6 +14129,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
         ${Math.abs(VENR) > 0.5 ? _pf('± Autos entregados por otro valor que el del año', VENR, _top(_venI), false) : ''}
         ${Math.abs(EFE) > 0.5 ? _pf('± Cobrado o pagado en efectivo, fuera de las cuentas', EFE, _top(_lnCash), false) : ''}
         ${Math.abs(DESF) > 0.5 ? _pf('± Rentas que Deconova deposita el mes siguiente', DESF, _top(_lnDesf), false) : ''}
+        ${Math.abs(FX) > 0.5 ? _pf('± Diferencia de cambio', FX, 'saldos en pesos, euros o pesos uruguayos: valen distinto en dólares porque cambió el tipo de cambio', false) : ''}
         ${_pf('− Gasto familiar', -GF, '')}
         ${Math.abs(CRED) > 0.5 ? _pf('± Crédito de las cuentas operativas', CRED, CRED < 0 ? 'subió la deuda de tarjetas o descubierto' : 'se pagó deuda de tarjetas o descubierto') : ''}
         ${_pf('± Entradas y salidas de capital', CAP, Math.abs(CAP) > 0.5 ? 'plata que entró o salió del patrimonio sin un activo asociado' : '', false)}
@@ -14082,7 +14144,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   const _$s = v => (v >= 0 ? '+' : '−') + $m(Math.abs(v));
   const _comps = [[_resM.total, 'resultado de los activos', null], [OT, 'movimientos con otros titulares', _T.ot], [-GF, 'gasto familiar', null],
     [CAP, 'entradas y salidas de capital', null], [COMP + PAGOS, 'compras no pagadas en el ' + _P, null], [VENR, 'autos entregados', _venI],
-    [EFE, 'cobros y pagos en efectivo', _lnCash], [DESF, 'rentas que se depositan el mes siguiente', _lnDesf], [CRED, 'crédito de las operativas', null], [TRA, 'plata en tránsito', null]]
+    [EFE, 'cobros y pagos en efectivo', _lnCash], [DESF, 'rentas que se depositan el mes siguiente', _lnDesf], [CRED, 'crédito de las operativas', null], [FX, 'diferencia de cambio', null], [TRA, 'plata en tránsito', null]]
     .filter(c => Math.abs(c[0]) >= 0.5).sort((x, y) => Math.abs(y[0]) - Math.abs(x[0]));
   const _breve = [
     patPrev ? `El patrimonio cerró en <b>${$m(patTotal)}</b>, ${sg(varMes)}${$m(Math.abs(varMes))} contra ${_P === 'mes' ? 'el mes anterior' : 'el cierre anterior'} (${sg(varMes)}${Math.abs(varPct).toFixed(1).replace('.', ',')}%).` : null,
@@ -14253,7 +14315,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
     try { for (let m = M1; m <= M2; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_pu'); const u = window._ultMensual || {};
         out.mes[m] = u.GF || 0; out.tot += u.GF || 0; (u.gfCtas || []).forEach(x => { if (x.v > 0) _c[x.n] = (_c[x.n] || 0) + x.v; });
         _PUM.push({ m, prev: u.patPrev || 0, fin: u.patTotal || 0, res: u.RES || 0, ot: u.OT || 0, comp: u.COMP || 0, pag: u.PAGOS || 0, cap: (u.CAP || 0) + (u.TRA || 0), gf: u.GF || 0, cred: u.CRED || 0, resid: u.RESID || 0,
-          ven: u.VENR || 0, venI: u.venItems || [], efe: u.EFE || 0, efeI: u.efeItems || [], desf: u.DESF || 0, desfI: u.desfItems || [], otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); out.barras = u.barrasMes || out.barras; }
+          ven: u.VENR || 0, venI: u.venItems || [], efe: u.EFE || 0, efeI: u.efeItems || [], desf: u.DESF || 0, desfI: u.desfItems || [], fx: u.FX || 0, otI: u.otItems || [], capI: u.capItems || [], compI: u.compItems || [], liq: u.liq || null }); out.barras = u.barrasMes || out.barras; }
       if (_YTD) for (let m = 1; m < M1; m++) { await generarReportePeriodo(tit, ANIO, m, m, '', '_gf'); const u = window._ultMensual || {}; out.ant[m] = u.GF || 0; out.totAnt += u.GF || 0; }
       /* v277 — el patrimonio mes a mes (del último mes) y los cuadros de bancos del período entero (Timoteo, 09/12: cobrado,
          pagado, gasto familiar por cuenta, saldo al 1/1 y rendimiento del año salen del mensual y van acá). La corrida del
@@ -14815,6 +14877,7 @@ async function generarInforme(tit, ANIO, M1, M2, PER_LBL, PER_CORTO, PER_NOMBRE)
         ${Math.abs(_S('cap')) > 0.5 ? _pRow('± Entradas y salidas de capital', _S('cap'), _top4([].concat(..._PUM.map(x => x.capI)))) : ''}
         ${Math.abs(_S('ven')) > 0.5 ? _pRow('± Autos entregados por otro valor que el del año', _S('ven'), _top4([].concat(..._PUM.map(x => x.venI)))) : ''}
         ${Math.abs(_S('desf')) > 0.5 ? _pRow('± Rentas que Deconova deposita el mes siguiente', _S('desf'), _top4([].concat(..._PUM.map(x => x.desfI)))) : ''}
+        ${Math.abs(_S('fx')) > 0.5 ? _pRow('± Diferencia de cambio', _S('fx'), '') : ''}
         ${Math.abs(_S('efe')) > 0.5 ? _pRow('± Cobrado o pagado en efectivo, fuera de las cuentas', _S('efe'), _top4([].concat(..._PUM.map(x => x.efeI)))) : ''}
         ${_pRow('− Gasto familiar', -_S('gf'), '')}
         ${Math.abs(_S('cred')) > 0.5 ? _pRow('± Crédito de las cuentas operativas', _S('cred'), '') : ''}
@@ -21160,7 +21223,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261216-285';
+const APP_VERSION = '20261216-286';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
