@@ -10471,13 +10471,25 @@ async function _exportarPDF(opt) {
         while (ant.length && esPie(ant[ant.length - 1])) ult.unshift(ant.pop());   // el pie va entero (fuentes + aviso)
         var hPie = mmDe(ult);
         var libreMm = PAG_MM - mmDe(ant) - GAP_MM;
-        if (hPie * 0.8 <= libreMm) { var zz = Math.min(1, libreMm / hPie); ult.forEach(function (t) { t.z = t.z * zz; ant.push(t); }); hs.pop(); }
+        if (hPie * 0.6 <= libreMm) { var zz = Math.min(1, libreMm / hPie);   /* v287 — el pie (letra chica) se achica hasta el 60 % antes de mover un cuadro */ ult.forEach(function (t) { t.z = t.z * zz; ant.push(t); }); hs.pop(); }
         else {
           while (ant.length) { mov.unshift(ant.pop()); if (!(ant.length && esTit(ant[ant.length - 1]))) break; }
           var k = Math.min(1, (PAG_MM - hPie - GAP_MM) / mmDe(mov));
           if (mov.length && k >= 0.75) { if (k < 1) mov.forEach(function (t) { t.z = t.z * k; }); hs[hs.length - 1] = mov.concat(ult); }
           else { while (mov.length) ant.push(mov.shift()); var z2 = Math.max(0.6, libreMm / hPie); if (libreMm > 10) { ult.forEach(function (t) { t.z = t.z * z2; ant.push(t); }); hs.pop(); } } }
       }
+      /* v287 — NINGUNA CARD SOLA EN LA ÚLTIMA HOJA: si quedó un solo cuadro (más el pie), baja el último cuadro de la hoja
+         anterior, si entra (M, trimestral: la deuda quedaba sola). */
+      hs = hs.filter(function (h) { return h.length; });
+      if (hs.length > 1) { var ul2 = hs[hs.length - 1], an2 = hs[hs.length - 2];
+        var cards = ul2.filter(function (t) { return !esPie(t) && !esTit(t); });
+        if (cards.length === 1 && an2.length > 1 && !esPie(an2[an2.length - 1]) && !an2[an2.length - 1].el.matches('.hoja-fija')) {
+          var mv2 = [an2[an2.length - 1]]; if (an2.length > 2 && esTit(an2[an2.length - 2])) mv2.unshift(an2[an2.length - 2]);
+          if (mmDe(mv2.concat(ul2)) + GAP_MM <= PAG_MM * 0.99 && an2.length > mv2.length) { an2.splice(an2.length - mv2.length, mv2.length); hs[hs.length - 1] = mv2.concat(ul2); } } }
+      /* v287 — y en el medio: una hoja con un solo cuadro (los movimientos de FCC, cortos) se junta con la siguiente si entran */
+      for (var q = 0; q < hs.length - 1; q++) { var c1 = hs[q].filter(function (t) { return !esPie(t) && !esTit(t); });
+        if (c1.length === 1 && !hs[q].some(function (t) { return t.el.matches('.hoja-fija') || !!t.el.closest('.hoja-fija'); }) && mmDe(hs[q].concat(hs[q + 1])) + GAP_MM <= PAG_MM * 0.99) {
+          hs[q] = hs[q].concat(hs[q + 1]); hs.splice(q + 1, 1); q--; } }
       return hs.filter(function (h) { return h.length; });
     }
     async function armar() {
@@ -10521,7 +10533,8 @@ async function _exportarPDF(opt) {
             var hMm = (g.y1 - g.y0) * g.z * MM;
             doc.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 10, yMm, ANCHO_MM, hMm, undefined, 'FAST');
             yMm += hMm + GAP_MM; }
-          doc.setFontSize(8); doc.setTextColor(136); doc.text(String(i + 1), pagW / 2, pagH - 5, { align: 'center' });
+          /* v287 — hojas numeradas "Hoja X de N" (Timoteo, 17/12) */
+          doc.setFontSize(9); doc.setTextColor(90); doc.text('Hoja ' + (i + 1) + ' de ' + hojas.length, pagW - 10, pagH - 5, { align: 'right' });
         }
         window._pdfHojas = hojas.map(function (h) { return h.reduce(function (t, x) { return t + (x.y1 - x.y0) * x.z * MM; }, 0); });
         var url = URL.createObjectURL(new Blob([doc.output('arraybuffer')], { type: 'application/pdf' }));
@@ -13299,7 +13312,11 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
           const out = r.banco_origen_id === x.b.id;
           const otra = out ? (r.banco_destino_id ? (_bn[r.banco_destino_id] || 'otra cuenta') : (r.destino_externo || 'cuenta ajena'))
                            : (r.banco_origen_id ? (_bn[r.banco_origen_id] || 'otra cuenta') : (r.origen_externo || 'origen externo'));
-          const it = { k: out ? '↗' : '↘', txt: `Transferencia ${out ? 'a' : 'de'} ${otra} · ${_fdm(r.fecha)}${r.concepto ? ` · <i>"${r.concepto}"</i>` : ''}`,
+          /* v287 — fecha primero; el comentario sólo si agrega algo (Timoteo, 17/12: "Desde BNY…" o "Compra Embajada Chile"
+             repiten lo que ya dice el renglón) */
+          const _cc = String(r.concepto || '').trim(), _ccL = _cc.toLowerCase(), _otL = String(otra).toLowerCase();
+          const _redund = !_cc || /^(desde|hacia|de |a |tr |transf)/i.test(_cc) || _ccL === _otL || _otL.includes(_ccL) || _ccL.includes(_otL);
+          const it = { k: out ? '↗' : '↘', txt: `${_fdm(r.fecha)} · Transferencia ${out ? 'a' : 'de'} ${otra}${_redund ? '' : ` · <i>${_cc}</i>`}`,
                    v: (out ? -1 : 1) * cT(r), _g: (out ? 'a ' : 'de ') + otra, _f: r.fecha };
           if (!esMensual) (_trG[it._g] = _trG[it._g] || []).push(it); else L.push(it);
         });
@@ -13712,20 +13729,35 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
            desde las cuentas del cliente; no los rubros que otro le pagó al cliente, los traspasos de PE ni las partes de pago. */
         const OTb = _T.ot.filter(x => x.k === 'ot' || x.bank).reduce((t, x) => t + x.v, 0) + lnOT;
         const PAGb = _T.compra.filter(x => x.k === 'compra' || x.bank).reduce((t, x) => t + x.v, 0);
-        const resto = vT - (rend + own + OTb + PAGb - GF + CAP + TRA + CRED);
+        const FXb = _oper.reduce((t, x) => t + (x.fx || 0), 0);
+        const resto = vT - (rend + own + OTb + PAGb - GF + CAP + TRA + CRED + FXb);   // v287 — la diferencia de cambio es el mismo renglón que en el puente
         const F = v => `<b style="color:${v >= 0 ? 'var(--esp)' : 'var(--usa)'}">${sg(v)}${$m(Math.abs(v))}</b>`;
         const partes = [[rend, 'rendimiento de las inversiones'], [own, 'cobrado − pagado de los activos de ' + cliNom.split(' ')[0]], [OTb, 'movimientos con otros titulares'],
           [PAGb, 'pagos de ' + (_comprasMes.map(c => c.nom).join(', ') || 'compras')], [-GF, 'gasto familiar'], [CRED, 'crédito de las operativas'], [CAP, 'entradas y salidas de capital'],
-          [TRA, 'plata en tránsito entre cuentas propias'], [resto, 'sin identificar en las cuentas']].filter(p => Math.abs(p[0]) > 0.5);
+          [TRA, 'plata en tránsito entre cuentas propias'], [FXb, 'diferencia de cambio'], [resto, 'sin identificar en las cuentas']].filter(p => Math.abs(p[0]) > 0.5);
+        /* v287 — DETALLE DEBAJO DE CADA RENGLÓN (Timoteo, 17/12: "37.802 de capital, ¿qué es?"). Capital, otros titulares y tránsito
+           llevan abajo los movimientos que los forman. */
+        const _sub = arr => { const a = arr.filter(x => Math.abs(x.v) >= 0.5).sort((x, y) => Math.abs(y.v) - Math.abs(x.v)); if (!a.length) return '';
+          /* nombre sin repeticiones: "a Blue Healthcare · Blue Healthcare - Martirio Romero · …" → "Blue Healthcare - Martirio Romero · …" */
+          const _lim = n => { let p = String(n).split(' · '); p[0] = p[0].replace(/^(a|de) /, '');
+            p = p.filter((x, i) => !(i < p.length - 1 && p[i + 1].toLowerCase().includes(x.toLowerCase()))); const t = p.join(' · '); return t.charAt(0).toUpperCase() + t.slice(1); };
+          const mx = 6, r = a.slice(0, mx).map(x => `<li>${_lim(x.n)} <span style="white-space:nowrap">${sg(x.v)}${$m(Math.abs(x.v))}</span></li>`);
+          if (a.length > mx) r.push(`<li>y ${a.length - mx} más <span style="white-space:nowrap">${sg(a.slice(mx).reduce((t, x) => t + x.v, 0))}${$m(Math.abs(a.slice(mx).reduce((t, x) => t + x.v, 0)))}</span></li>`);
+          return `<ul style="margin:1px 0 3px 14px;padding:0;font-size:10.5px;color:var(--text2);list-style:circle">${r.join('')}</ul>`; };
+        const _otAg = {}; _lnOtros.forEach(l => { const k = l.n + ' (' + l.tit + ')'; _otAg[k] = (_otAg[k] || 0) + l.v; });
+        const _det = {
+          'movimientos con otros titulares': _sub(_T.ot.filter(x => x.k === 'ot' || x.bank).concat(Object.entries(_otAg).map(([n, v]) => ({ n: n + (v >= 0 ? ': cobrado en una cuenta de ' : ': pagado desde una cuenta de ') + cliNom.split(' ')[0], v })))),
+          'entradas y salidas de capital': _sub(_T.cap),
+          'plata en tránsito entre cuentas propias': _sub(_T.tra.map(x => ({ n: x.n + (x.v > 0 ? ' (salió el mes anterior, llegó en este)' : ' (salió en este mes, llega el siguiente)'), v: x.v }))) };
         const big = _trsMes.filter(r => Math.abs(Number(r.monto_usd) || 0) >= 20000).sort((x, y) => Math.abs(y.monto_usd) - Math.abs(x.monto_usd)).slice(0, 4);
         const _nm = (r, id, ext) => id ? ((r._bn || {})[id] || 'otra cuenta') : (ext || 'externo');
         _bpCache = { vT, partes: partes.slice() };   // v284 — lo usa "el mes en breve"
         /* v284 — en punteo, un renglón abajo del otro (Timoteo, 15/12) */
         return `<div style="font-size:11.5px;margin:10px 4px 0;line-height:1.45">
           <b>Por qué ${vT >= 0 ? 'subieron' : 'bajaron'} ${$m(Math.abs(vT))}:</b>
-          <ul style="margin:3px 0 0 16px;padding:0">${partes.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).map(p => `<li>${F(p[0])} de ${p[1]}</li>`).join('')}</ul>
+          <ul style="margin:3px 0 0 16px;padding:0">${partes.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).map(p => `<li>${F(p[0])} de ${p[1]}${_det[p[1]] || ''}</li>`).join('')}</ul>
           ${big.length ? `<div style="margin-top:5px;color:var(--text3)">Movimientos principales:</div>
-          <ul style="margin:3px 0 0 16px;padding:0">${big.map(r => `<li>${$m(Math.abs(r.monto_usd))} de ${_nm(r, r.banco_origen_id, r.origen_externo)} a ${_nm(r, r.banco_destino_id, r.destino_externo)}${r.concepto ? ` <span style="color:var(--text3)">(${r.concepto})</span>` : ''}</li>`).join('')}</ul>` : ''}</div>`; })()}`;
+          <ul style="margin:3px 0 0 16px;padding:0">${big.map(r => `<li>${$m(Math.abs(r.monto_usd))} de ${_nm(r, r.banco_origen_id, r.origen_externo)} a ${_nm(r, r.banco_destino_id, r.destino_externo)}</li>`).join('')}</ul>` : ''}</div>`; })()}`;
   })();
   /* v277 — EN EL MENSUAL, CUADROS DE SALDOS (Timoteo, 09/12: "algo más simple, más de saldos").
      Inversión: cierre anterior · cierre del mes · aportes y retiros · resultado · %, que se lee
@@ -13988,7 +14020,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   const _peMesHTML = `<div class="card no-corta" style="margin-bottom:12px">
       <div class="section-title" style="margin-bottom:8px">Private equity · ${_TQ ? _QL + ' ' + anio : label}</div>
       ${_peMov.rows.length ? `<table class="tbl-compacta"><thead><tr><th>Posición</th><th>Qué pasó</th><th class="num">${_TQ ? 'Resultado ' + _QL : 'En el resultado'}</th>${_TQ ? `<th class="num">Valor al cierre</th><th class="num">Aportado (histórico)</th><th class="num">Cobrado (histórico)</th>` : ''}</tr></thead><tbody>
-        ${_peMov.rows.map(r => `<tr><td style="font-weight:600">${r.n}<div style="font-size:9.5px;color:var(--text3);font-weight:400">${(PE_TIPOS[r.t] || {}).lbl || r.t}</div></td><td style="font-size:10.5px${r.sinMov ? ';color:var(--text3)' : ''}">${r.qu || '—'}</td>
+        ${_peMov.rows.map(r => `<tr><td style="font-weight:600;white-space:nowrap">${r.n} <span style="font-size:9.5px;color:var(--text3);font-weight:400">· ${String((PE_TIPOS[r.t] || {}).lbl || r.t).toLowerCase()}</span></td><td style="font-size:${_TQ ? '9.5' : '10.5'}px${_TQ ? ';line-height:1.25' : ''}${r.sinMov ? ';color:var(--text3)' : ''}">${r.qu || '—'}</td>
           <td class="num" style="color:${Math.abs(r.enRes) < 0.5 ? 'var(--text3)' : col(r.enRes)}">${Math.abs(r.enRes) < 0.5 ? '—' : sg(r.enRes) + $m(Math.abs(r.enRes))}</td>${_TQ ? `<td class="num">${Math.abs(r.v1) < 0.5 ? '—' : $m(r.v1)}</td><td class="num" style="color:var(--text3)">${$m(r.apH)}</td><td class="num" style="color:var(--text3)">${$m(r.diH)}</td>` : ''}</tr>`).join('')}
         <tr style="${OFF_TOT_CSS}"><td colspan="2">Total del ${_P}</td><td class="num">${sg(_peMov.resTot)}${$m(Math.abs(_peMov.resTot))}</td>${_TQ ? `<td class="num">${$m(_peMov.rows.reduce((t, r) => t + r.v1, 0))}</td><td class="num">${$m(_peMov.rows.reduce((t, r) => t + r.apH, 0))}</td><td class="num">${$m(_peMov.rows.reduce((t, r) => t + r.diH, 0))}</td>` : ''}</tr>
       </tbody></table>` : '<p style="font-size:11.5px;color:var(--text3)">Sin movimientos de private equity en el ' + _P + '.</p>'}
@@ -14003,7 +14035,7 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
   const _deudaHTML = (() => { const ls = _bDat.filter(x => (x.cred || 0) > 0.5 || (x.credA || 0) > 0.5).map(x => ({ n: x.b.nombre, b: x.b, a: x.credA || 0, c: x.cred || 0 }));
     if (!ls.length) return '';
     return `<div class="card no-corta" style="margin-bottom:12px"><div class="section-title" style="margin-bottom:8px">Deuda</div>
-      <table class="tbl-compacta"><thead><tr><th>Línea</th><th class="num">${_hdrPrev}</th><th class="num">${_hdrCie}</th><th class="num">Variación</th><th class="num">Tasa</th></tr></thead><tbody>
+      <table class="tbl-compacta"><thead><tr><th>Línea</th><th class="num">${_hdrPrev.replace('Al cierre de ', '')}</th><th class="num">${_hdrCie.replace('Al cierre de ', '')}</th><th class="num">Var.</th><th class="num">Tasa</th></tr></thead><tbody>
       ${ls.map(l => `<tr><td>Crédito ${l.n}</td><td class="num">−${$m(l.a)}</td><td class="num">−${$m(l.c)}</td><td class="num" style="color:${Math.abs(l.a - l.c) < 0.5 ? 'var(--text3)' : col(l.a - l.c)}">${Math.abs(l.a - l.c) < 0.5 ? '—' : sg(l.a - l.c) + $m(Math.abs(l.a - l.c))}</td><td class="num">${_crTasa(l.b)}</td></tr>`).join('')}
       </tbody></table></div>`; })();
   // v277 — función: las tarjetas se leen después. Los movimientos relevantes van fuera de la grilla (cada cuenta es su
@@ -14018,13 +14050,15 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     ${_opH}
     ${/* v285 — movimientos relevantes en hoja propia; PE, tarjetas, deuda y autos juntos en la última (Timoteo, 16/12) */''}
     ${_edHTML ? `<div class="pgbreak">${_edHTML}</div>` : ''}
-    <div class="pgbreak">${(() => { const der = (_deudaHTML || '') + (_autosHTML || ''); const izq = _tarjHTML || _peMesHTML;
-      return (_tarjHTML ? _peMesHTML : '') + (der ? `<div class="m-g2k" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start"><div>${izq}</div><div>${der}</div></div>` : izq); })()}</div>`;
+    <div class="${_TQ ? '' : 'pgbreak'}">${(() => {   /* en el trimestral los movimientos ocupan más de una hoja: el PE sigue en la misma */
+      /* v287 — PE a todo el ancho (un renglón por posición); autos | deuda; tarjetas partida en dos: una hoja menos (Timoteo, 17/12) */
+      const da = (_autosHTML && _deudaHTML) ? `<div class="m-g2k" style="display:grid;grid-template-columns:0.9fr 1.1fr;gap:10px;align-items:start"><div>${_autosHTML.replace(/<td>/g, '<td style="white-space:nowrap">')}</div><div>${_deudaHTML}</div></div>` : (_autosHTML || '') + (_deudaHTML || '');
+      return _peMesHTML + da + (_tarjHTML || ''); })()}</div>`;
   const EFE = _lnCash.reduce((t, l) => t + l.v, 0);   // v279
   const DESF = _lnDesf.reduce((t, l) => t + l.v, 0);   // v282
   const FX = _oper.reduce((t, x) => t + (x.fx || 0), 0);   // v286 — diferencia de cambio de las operativas en pesos
   const PUENTE_SUMA = patPrev + _resM.total + _resNoReal + OT + COMP + PAGOS + CAP + TRA - GF + CRED + VENR + EFE + DESF + FX;   // v276 — VENR: autos entregados
-  window._ultMensual = { rPer: _rPer, rendTot: _rendTot, tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, EFE, efeItems: _lnCash, DESF, desfItems: _lnDesf, FX, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
+  window._ultMensual = { rPer: _rPer, rendTot: _rendTot, tit, anio, m1, m2, GF, gfCtas: _gfCtas, OT, CAP, TRA, PAGOS, CRED, ENTSIN, VENR, venItems: _venI, EFE, efeItems: _lnCash, DESF, desfItems: _lnDesf, FX, capItems: _T.cap, traItems: _T.tra, patPrev, patTotal, RES: _resM.total, COMP, otItems: _T.ot, compItems: _T.compra };   // v261 — lo usa el semestral (gasto familiar)
   const RESID = patTotal - PUENTE_SUMA; window._ultMensual.RESID = RESID;
   { const _$ = v => (v >= 0 ? '+' : '−') + $m(Math.abs(v));
     /* v276 — NO DIBUJAMOS NÚMEROS (Timoteo, 04/12: "debería dar redondo"): se avisa cualquier diferencia de un dólar o más.
@@ -14174,20 +14208,29 @@ async function generarReportePeriodo(tit, anio, m1, m2, label, periodoTxt) {
     const _ac = {}; ((_mtR && _mtR.data) || []).forEach(m => { const a = _ac[m.tarjeta_id] = _ac[m.tarjeta_id] || { mes: 0, anio: 0 }; const v = Number(m.total_usd) || 0; a.anio += v; if (m.mes === m2) a.mes += v; });
     const _gr = {};
     _mis.forEach(t => { const a = _ac[t.id]; if (!a || (Math.abs(a.anio) < 0.5 && Math.abs(a.mes) < 0.5)) return;
-      const k = String(t.tarjeta || '—').toUpperCase() + ' · paga ' + (_bNomT[t.cuenta_banco_id] || 'otra cuenta');
+      const k = String(t.tarjeta || '—').toUpperCase() + ' · ' + String(_bNomT[t.cuenta_banco_id] || 'otra cuenta').replace(/\s*-\s*8\s+/, ' ').replace(/\s+-\s+/g, ' ');   // v287 — más corto: entra en un renglón
       (_gr[k] = _gr[k] || []).push({ n: (t.cliente || '—') + (t.numero ? ' ···' + t.numero : ''), mes: a.mes, anio: a.anio }); });
     const _ks = Object.keys(_gr).sort((a, b) => _gr[b].reduce((s, x) => s + x.mes, 0) - _gr[a].reduce((s, x) => s + x.mes, 0));
     if (_ks.length) {
       const _c = v => Math.abs(v) < 0.5 ? '<span style="color:var(--text3)">—</span>' : $m(v);
-      let tM = 0, tA = 0; const fil = [];
+      /* v287 — la tabla de tarjetas se parte en dos columnas (Timoteo, 17/12: entra en la misma hoja que PE, autos y deuda).
+         Cada grupo (tarjeta · cuenta que paga) queda entero de un lado; el total va abajo, a todo el ancho. */
+      let tM = 0, tA = 0; const bloques = [];
       _ks.forEach(k => { const g = _gr[k].sort((a, b) => b.mes - a.mes || b.anio - a.anio), sM = g.reduce((s, x) => s + x.mes, 0), sA = g.reduce((s, x) => s + x.anio, 0); tM += sM; tA += sA;
-        fil.push(_fGrupo(k, 3)); g.forEach(x => fil.push(`<tr><td style="padding-left:14px">${x.n}</td><td class="num">${_c(x.mes)}</td><td class="num" style="color:var(--text3)">${_c(x.anio)}</td></tr>`));
-        if (g.length > 1) fil.push(`<tr style="${_BG_SUB}"><td>Subtotal</td><td class="num">${_c(sM)}</td><td class="num">${_c(sA)}</td></tr>`); });
-      fil.push(`<tr style="${OFF_TOT_CSS}"><td>Total tarjetas</td><td class="num">${_c(tM)}</td><td class="num">${_c(tA)}</td></tr>`);
-      _tarjHTML = `<div class="card no-corta" style="margin-bottom:12px"><div class="section-title" style="margin-bottom:8px">Tarjetas · consumo por extensión</div>
-        <table class="tbl-compacta" style="table-layout:fixed"><colgroup><col style="width:52%"><col style="width:24%"><col style="width:24%"></colgroup>
-        <thead><tr><th>Tarjeta · extensión</th><th class="num">${MESNOM[m2]}</th><th class="num">Acumulado ${anio}</th></tr></thead><tbody>${fil.join('')}</tbody></table>
-        <p style="font-size:10.5px;color:var(--text3);margin:6px 0 0">Consumo del resumen de cada plástico. El pago sale de la cuenta indicada y es parte del gasto familiar, salvo lo que paga un activo.</p></div>`;
+        const fil = [_fGrupo(k, 3)]; g.forEach(x => fil.push(`<tr><td style="padding-left:14px">${x.n}</td><td class="num">${_c(x.mes)}</td><td class="num" style="color:var(--text3)">${_c(x.anio)}</td></tr>`));
+        if (g.length > 1) fil.push(`<tr style="${_BG_SUB}"><td>Subtotal</td><td class="num">${_c(sM)}</td><td class="num">${_c(sA)}</td></tr>`);
+        bloques.push(fil); });
+      /* columnas: 3 si hay muchos renglones, 2 si son menos; cada columna con más o menos la misma cantidad de renglones */
+      const nTot = bloques.reduce((t, b) => t + b.length, 0), nCol = nTot > 24 && bloques.length >= 3 ? 3 : (bloques.length > 1 ? 2 : 1);
+      const cols = Array.from({ length: nCol }, () => []); { let acc = 0, c = 0;
+        bloques.forEach(b => { if (c < nCol - 1 && cols[c].length && acc + b.length / 2 > nTot * (c + 1) / nCol) c++; cols[c].push(...b); acc += b.length; }); }
+      const _tab = fs => `<table class="tbl-compacta tbl-tarj" style="table-layout:fixed;margin:0"><colgroup><col style="width:52%"><col style="width:24%"><col style="width:24%"></colgroup>
+        <thead><tr><th>Tarjeta · extensión</th><th class="num">${String(MESNOM[m2]).slice(0, 3)}.</th><th class="num">Acum. ${anio}</th></tr></thead><tbody>${fs.join('')}</tbody></table>`;
+      _tarjHTML = `<div class="card no-corta" style="margin-bottom:4px"><div class="section-title" style="margin-bottom:6px">Tarjetas · consumo por extensión <span style="font-weight:400;font-size:10px;opacity:.85">· el pago sale de la cuenta indicada</span></div>
+        <div style="display:grid;grid-template-columns:repeat(${cols.filter(c => c.length).length}, 1fr);gap:12px;align-items:start">${cols.filter(c => c.length).map(_tab).join('')}</div>
+        <table class="tbl-compacta" style="table-layout:fixed;margin-top:4px"><colgroup><col style="width:76%"><col style="width:12%"><col style="width:12%"></colgroup>
+        <tbody><tr style="${OFF_TOT_CSS}"><td>Total tarjetas</td><td class="num">${_c(tM)}</td><td class="num">${_c(tA)}</td></tr></tbody></table>
+</div>`;   /* v287 — sin nota al pie: así entra en la hoja de PE, autos y deuda */
     }
   } catch (e) { console.warn('tarjetas:', e.message); }
 
@@ -17066,7 +17109,8 @@ const _REP_UNIF_CSS = `
   .rep-u.rep-u.rep-u .rep-mini table th{font-size:8px!important;}
   .rep-u.rep-u.rep-u table tr[style*="--bg3"] > td{background:#e6e6e6!important;}   /* v284 — subtotales con fondo gris (los números mantienen su color) */
   .rep-u.rep-u.rep-u ul li{margin:1px 0;}
-  .rep-u.rep-u.rep-u td.num{white-space:nowrap;}   /* v285 — el signo no se separa del número */`;
+  .rep-u.rep-u.rep-u td.num{white-space:nowrap;}
+  .rep-u.rep-u.rep-u table.tbl-tarj td,.rep-u.rep-u.rep-u table.tbl-tarj th{padding-top:2px!important;padding-bottom:2px!important;}   /* v287 — tarjetas más compacta */   /* v285 — el signo no se separa del número */`;
 function _normRep(root) {
   if (!root) return;
   if (!root.querySelector('style[data-rep-unif]')) { const st = document.createElement('style'); st.setAttribute('data-rep-unif', '1'); st.textContent = _REP_UNIF_CSS; root.insertBefore(st, root.firstChild); }
@@ -21223,7 +21267,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261216-286';
+const APP_VERSION = '20261217-287';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
