@@ -8600,7 +8600,7 @@ async function cmLineas(anio, mes) {
           cuenta = aCuenta(rRenta);
         } else cuenta = aCuenta(ef);
         lineas.push({ cuenta, neto, t, act: a, rubro: c, grupo: gr.g, dir: LK_COBRO.has(c) ? 'cobro' : 'pago',
-                      usd: Math.abs(usd), v: n.v, mon: n.mon, origen: exc ? 'Excepción' : (reg ? 'Regla' : ''), mov: m });
+                      usd: Math.abs(usd), v: n.v, mon: n.mon, origen: exc ? 'Excepción' : (reg ? 'Regla' : ''), mov: m, ref: String((ef && ef.referencia) || '').toUpperCase() });
       }));
     });
   }
@@ -8620,17 +8620,18 @@ async function cmLineas(anio, mes) {
     const quitar = new Set(gs.concat(renta ? [renta] : []));
     for (let i = lineas.length - 1; i >= 0; i--) if (quitar.has(lineas[i])) lineas.splice(i, 1);
     lineas.push({ cuenta: cta, t: tk, act, rubro: 'renta_neta', grupo: 'Renta', dir: 'cobro', usd: neta, v: neta, mon: 'USD',
-                  comp, origen: renta ? renta.origen : '', firmado: true });
+                  comp, origen: renta ? renta.origen : '', ref: renta ? renta.ref : '', firmado: true });
   });
   // los "descontados" cuya renta no tiene cuenta quedan sin cuenta (cartel)
 
   /* v282 — DECONOVA DEPOSITA EL MES SIGUIENTE (Timoteo, 15/12). Regla de renta con referencia MES_SIG: la renta (o la renta
      neta) del mes M llega a la cuenta en M+1. La línea de M queda "pend" (no se espera en la cuenta ese mes) y la de M−1
      entra como "prev" (llega ahora). El puente lo compensa con la fila "Rentas cobradas con un mes de desfase". */
-  const _msOn = r => r && String(r.referencia || '').toUpperCase() === 'MES_SIG';
-  if (!cmLineas._sinDesf && (_lkReglas || []).some(r => r.categoria === 'propiedad' && r.rubro === 'renta' && _msOn(r))) {
+  /* v290 — MES_SIG también por EXCEPCIÓN (Axis 3324: sólo la renta de octubre 2026 llegó en noviembre, junto con la de noviembre).
+     Vale la referencia con la que se resolvió la renta en SU mes: la excepción de ese mes o, si no hay, la regla. */
+  if (!cmLineas._sinDesf) {
     const _esMS = l => l.t && l.t.key === 'propiedad' && l.cuenta && l.cuenta !== '__CASH__' && (l.rubro === 'renta' || l.rubro === 'renta_neta')
-      && _msOn(lkRegla('propiedad', l.act.nro, 'renta'));
+      && l.ref === 'MES_SIG';
     lineas.forEach(l => { if (_esMS(l)) l.desf = 'pend'; });
     const pa = mes === 1 ? anio - 1 : anio, pm = mes === 1 ? 12 : mes - 1;
     const _g = [_lkBancos, _lkReglas, _lkExc];
@@ -16032,7 +16033,13 @@ function peCalc(p, anio, hist, mesCorte) {
      en ningun lado y que nadie iba a extrañar porque no habia fila vacia.
      Si no sabemos como se compone la posicion, vale lo que dice la columna.
      Esto NO toca ninguna posicion con historia: ahi manda peCalc. */
-  if (aportado === 0 && R.tenencia === 0) {
+  /* v290 — LA POSICIÓN TODAVÍA NO EMPEZÓ (Pumayna, primer aporte el 13/11/2026): con corte en un mes anterior al primer
+     movimiento no hay "falta de datos", así que no vale la ficha. Octubre de M mostraba 100.000 de una inversión de noviembre
+     y en noviembre el aporte salía del banco sin que subiera el PE (puente −100.000). */
+  const _movsP = (_mc && window._peMovsByPe) ? (window._peMovsByPe[p.id] || []) : [];
+  const _noEmpezo = _movsP.length > 0 && _movsP.some(r => (Number(r.aporte_capital) || 0) > 0.5)
+    && _movsP.every(r => (+r.anio) * 12 + (+r.mes || 12) > (+anio) * 12 + (+_mc));
+  if (aportado === 0 && R.tenencia === 0 && !_noEmpezo) {
     const vCol = Number(p['valor_' + anio]) || 0;
     if (vCol > 0) {
       R.tenencia  = vCol;
@@ -21307,7 +21314,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261217-289';
+const APP_VERSION = '20261218-290';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
