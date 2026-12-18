@@ -11100,8 +11100,7 @@ async function renderChqCierre() {
   const _todos = C.faltan;
   C = { ...C, faltan: _todos.filter(f => !_okSet.has(f.clave) && !_esSinExt(f)),
         aceptados: _todos.filter(f => _okSet.has(f.clave) || _esSinExt(f)).map(f => ({ ...f, sinExt: !_okSet.has(f.clave) && _esSinExt(f) })) };
-  window._chqFaltTxt = `Faltantes ${LK_MESNOM[M - 1]} ${Y}:\n` + (C.faltan.length
-    ? C.faltan.map(f => `• ${f.grupo} — ${f.nombre}: ${f.rubro}`).join('\n') : 'Nada pendiente.');
+  window._chqFaltTxt = _chqTxtFaltantes(C.faltan, M, Y);
 
   // ── Conciliación (solo si hay archivo cargado y es del mismo ejercicio)
   const claves = [];
@@ -11279,6 +11278,16 @@ async function chqMarcarOk(clave, anio, mes, ok) {
   if (r.error) return toast('Error: ' + r.error.message, 'error');
   toast(ok ? 'Marcado: está bien que falte ✓' : 'Vuelve a pendiente', 'success');
   renderChqCierre();
+}
+/* v289 — mensaje de faltantes agrupado (Timoteo, 17/12): el grupo como título y un renglón por activo con todos sus rubros.
+   Respeta el orden en que llegan (hojas y filas del COMPLETO). */
+function _chqTxtFaltantes(faltan, M, Y) {
+  const tit = `Faltantes ${LK_MESNOM[M - 1]} ${Y}`;
+  if (!faltan.length) return tit + ': nada pendiente.';
+  const gr = new Map();
+  faltan.forEach(f => { if (!gr.has(f.grupo)) gr.set(f.grupo, new Map()); const g = gr.get(f.grupo);
+    if (!g.has(f.nombre)) g.set(f.nombre, []); g.get(f.nombre).push(f.rubro); });
+  return tit + '\n\n' + [...gr].map(([g, acts]) => g + ':\n' + [...acts].map(([n, rs]) => `${n} — ${rs.join(', ')}`).join('\n')).join('\n\n');
 }
 async function chqCopiarFaltantes() {
   const t = window._chqFaltTxt || '';
@@ -15900,6 +15909,37 @@ function peCalc(p, anio, hist, mesCorte) {
       let cobro = (byY[y] || {}).ut || 0; const aInt = Math.min(cobro, intPend); intPend -= aInt; cobro -= aInt;
       const aCap = Math.min(cobro, cap); cap -= aCap; cobro -= aCap; if (y === anio) { intCobAnio = aInt; extraAnio = cobro; } });
     return { cap, intPend, intDevAnio, intCobAnio, extraAnio }; };
+
+  /* v287 — PRÉSTAMO TERMINADO: el interés sale de lo que efectivamente se cobró (Timoteo, 17/12: TGA FINANCIAL FC).
+     Con todos los aportes y cobros mes a mes se calcula la tasa mensual que hace que lo cobrado devuelva exactamente lo
+     prestado (TIR). Cada mes el interés es saldo × tasa y el resto del cobro baja el capital; el mes del último cobro el
+     préstamo queda en 0. Así el resultado se reparte a lo largo de la vida del préstamo y no aparece una pérdida al final.
+     Sólo para préstamos cerrados, no incobrables, con los aportes cargados mes a mes. */
+  const _tir = (() => {
+    if (tipo !== 'prestamo' || p.cerrada !== true || p.incobrable === true || !window._peMovsByPe) return null;
+    const rows = (window._peMovsByPe[p.id] || []).map(r => ({ k: (+r.anio) * 12 + (+r.mes || 12) - 1, a: Number(r.aporte_capital) || 0, u: Number(r.utilidad) || 0 }))
+      .filter(r => Math.abs(r.a) > 0.005 || Math.abs(r.u) > 0.005);
+    if (!rows.length || !rows.some(r => r.a > 0)) return null;
+    const k0 = Math.min(...rows.map(r => r.k)), k1 = Math.max(...rows.map(r => r.k)), fl = {};
+    rows.forEach(r => { fl[r.k] = (fl[r.k] || 0) + r.u - r.a; });
+    const npv = t => { let v = 0; for (let k = k0; k <= k1; k++) v += (fl[k] || 0) / Math.pow(1 + t, k - k0); return v; };
+    let lo = -0.5, hi = 0.5; if (npv(lo) * npv(hi) > 0) return null;
+    for (let i = 0; i < 200; i++) { const m = (lo + hi) / 2; if ((npv(m) > 0) === (npv(lo) > 0)) lo = m; else hi = m; }
+    const t = (lo + hi) / 2, sal = {}, inte = {}; let sd = 0;
+    for (let k = k0; k <= k1; k++) { const i = sd * t; inte[k] = i; sd = sd + i - (fl[k] || 0); if (k === k1) { inte[k] -= sd; sd = 0; } sal[k] = sd; }
+    return { t, k0, k1, sal, inte };
+  })();
+  const _kCorte = (+anio) * 12 + (_mc || 12) - 1;
+  const _tirAl = () => { let sd = 0, iy = 0; for (let k = _tir.k0; k <= Math.min(_kCorte, _tir.k1); k++) { sd = _tir.sal[k]; if (Math.floor(k / 12) === +anio) iy += _tir.inte[k]; }
+    return { sd: _kCorte < _tir.k0 ? 0 : sd, iy }; };
+  if (_tir) {
+    const w = _tirAl(), fin = _kCorte >= _tir.k1;
+    R.tenencia = fin ? 0 : Math.max(0, w.sd); R.capRiesgo = R.tenencia; R.resReal = w.iy; R.cobRes = w.iy;
+    R.finalizada = fin; R.anioCierre = p.fecha_cierre ? Number(String(p.fecha_cierre).slice(0, 4)) : null;
+    R.nota = (fin ? 'terminado · ' : '') + 'tasa de lo cobrado ' + (_tir.t * 100).toFixed(2).replace('.', ',') + ' % mensual';
+    R.metLbl = 'capital devuelto'; R.metVal = aportado > 0 ? Math.min(100, (aportado - R.tenencia) / aportado * 100) : null;
+    return R;
+  }
 
   /* v187 — POSICION FINALIZADA, PARA CUALQUIER TIPO.
      Hasta v186 `cerrada` solo lo miraba la rama `inversion`: una participacion
@@ -21267,7 +21307,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261217-287';
+const APP_VERSION = '20261217-289';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
