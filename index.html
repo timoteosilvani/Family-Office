@@ -1832,7 +1832,11 @@ tr.row-esp td:first-child { border-left: 3px solid var(--esp); }
               <button class="btn-primary" id="ap-btn-guardar" style="width:auto;padding:10px 24px" onclick="guardarAporte()">Registrar</button>
             </div>
           </div>
-          <div class="section-title" style="margin-bottom:12px">Movimientos registrados</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+            <div class="section-title" style="margin:0">Movimientos registrados</div>
+            <div style="display:flex;align-items:center;gap:6px"><select class="fld" id="ap-print-anio" style="width:auto;padding:5px 8px;font-size:12px"></select>
+              <button class="btn-secondary" style="padding:6px 14px;font-size:12px" onclick="imprimirAportes()">🖨 Imprimir</button></div>
+          </div>
           <div id="aportes-lista"><div class="loader"><div class="spinner"></div></div></div>
           <div class="card admin-only" id="cr-card" style="margin-top:22px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -7965,6 +7969,9 @@ async function loadAportes() {
   if (error) { cont.innerHTML = `<p style="color:var(--usa);font-size:13px">No se pudo leer aportes (${error.message}). ¿Creaste la tabla <code>aportes_bancos</code>?</p>`; return; }
   const rows = data || [];
   _apRows = {}; rows.forEach(r => _apRows[r.id] = r);
+  window._apOrdenG = _apOrden;   // v291 — para imprimir
+  { const ps = document.getElementById('ap-print-anio'); if (ps) { const ys = [...new Set(rows.map(r => String(r.fecha||'').slice(0,4)).filter(Boolean))].sort().reverse(); const prev = ps.value;
+    ps.innerHTML = ys.map(y => `<option value="${y}">${y}</option>`).join('') + '<option value="">Todos los años</option>'; if (prev !== undefined && [...ps.options].some(o => o.value === prev) && prev !== '') ps.value = prev; } }
   _apPorVinculo = {}; rows.forEach(r => { if (r.vinculo_id) (_apPorVinculo[r.vinculo_id] = _apPorVinculo[r.vinculo_id] || []).push(r); });
   if (!rows.length) { cont.innerHTML = '<p style="color:var(--text3);font-size:13px">Sin movimientos de capital registrados todavía.</p>'; return; }
   const tipoLbl = { incorporacion:'Incorporación', aporte:'Aporte', retiro:'Retiro' };
@@ -9137,6 +9144,63 @@ function nuevoAporteCuenta(bid) {
    El formulario recuerda la última cuenta, tipo y fecha (localStorage, por usuario). */
 var _apRows = {}, _apEditId = null, _apPorVinculo = {};
 const AP_INV = { aporte:'retiro', incorporacion:'retiro', retiro:'aporte' };
+/* v291 — Imprimir aportes y retiros (Timoteo, 22/12): A4 vertical; por cuenta: fecha · aporte o retiro · monto · desde / a dónde.
+   Las notas internas (SQL, número de COMPLETO, "Timoteo dd/mm") no salen. "A dónde" sale, en este orden, de: la cuenta vinculada,
+   el detalle, la transferencia del mismo monto (±5 días) en esa cuenta, o la nota limpia. */
+function _apNotaLimpia(t) {
+  let x = String(t || '');
+  x = x.replace(/SQL\s*\d+[a-z]?\s*(·|-|:)?/gi, '').replace(/C\s*20\d\d\s*\d{3,4}\s*(·)?/g, '').replace(/statement[^·]*·/gi, '')
+       .replace(/Timoteo\s*\d{1,2}\/\d{1,2}\s*(·)?/gi, '').replace(/FECHA PROVISORIA:?[^·]*/gi, '').replace(/\d{2}\/\d{2}\s+(?=[A-Za-z])/,'');
+  return x.split('·').map(p => p.trim()).filter(Boolean).join(' · ');
+}
+async function imprimirAportes() {
+  const anio = document.getElementById('ap-print-anio')?.value || '';
+  const filas = Object.values(_apRows || {}).filter(r => (window._apOrdenG || {})[r.banco_id] !== undefined && (!anio || String(r.fecha).startsWith(anio)));
+  if (!filas.length) return toast('No hay movimientos para imprimir', 'error');
+  let nom = {}, trs = [];
+  try { const { data } = await sb.from('bancos').select('id,nombre'); (data || []).forEach(b => nom[b.id] = b.nombre); } catch (e) {}
+  try { let q = sb.from('transferencias_bancos').select('fecha,banco_origen_id,banco_destino_id,origen_externo,destino_externo,concepto,monto,monto_usd');
+        if (anio) q = q.gte('fecha', (+anio - 1) + '-12-20').lte('fecha', anio + '-12-31'); const { data } = await q; trs = data || []; } catch (e) {}
+  const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5), usadas = new Set();
+  const f2 = x => Number(x).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const donde = r => {
+    const o = apContraparte(r); if (o) return (r.tipo === 'retiro' ? 'A ' : 'Desde ') + (nom[o.banco_id] || 'otra cuenta');
+    if (r.detalle) return r.detalle;
+    const v = Math.abs(Number(r.monto) || 0), sale = r.tipo === 'retiro';
+    // la transferencia del mismo monto (hasta 0,2 % de diferencia por comisiones) más cercana en fecha, sin repetir
+    const t = trs.filter(t => !usadas.has(t) && (sale ? t.banco_origen_id : t.banco_destino_id) === r.banco_id && dias(t.fecha, r.fecha) <= 5
+                 && Math.abs((Number(t.monto_usd ?? t.monto) || 0) - v) <= Math.max(1, v * 0.002))
+                 .sort((a, b) => dias(a.fecha, r.fecha) - dias(b.fecha, r.fecha))[0];
+    if (t) usadas.add(t);
+    if (t) { const otro = sale ? (t.banco_destino_id ? nom[t.banco_destino_id] : t.destino_externo) : (t.banco_origen_id ? nom[t.banco_origen_id] : t.origen_externo);
+             return (sale ? 'A ' : 'Desde ') + (otro || '—') + (t.concepto && !otro ? ' · ' + t.concepto : ''); }
+    return _apNotaLimpia(r.notas) || '—';
+  };
+  const esc = t => String(t ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+  const tipoLbl = { incorporacion:'Incorporación', aporte:'Aporte', retiro:'Retiro' };
+  const by = {}; filas.forEach(r => (by[r.banco_id] = by[r.banco_id] || []).push(r));
+  const bloques = Object.keys(by).sort((a, b) => _apOrdenG[a] - _apOrdenG[b]).map(bid => {
+    const rs = by[bid].sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+    const neto = rs.reduce((s, r) => s + (r.tipo === 'retiro' ? -1 : 1) * Math.abs(Number(r.monto) || 0), 0);
+    return `<h2>${esc(nom[bid] || _apBancosNombre[bid] || '—')}</h2><table><thead><tr><th style="width:80px">Fecha</th><th style="width:90px">Movimiento</th><th class="n" style="width:110px">Monto (USD)</th><th>Desde / a dónde</th></tr></thead><tbody>
+      ${rs.map(r => `<tr><td>${fechaDMY(r.fecha)}</td><td>${tipoLbl[r.tipo] || esc(r.tipo)}</td><td class="n ${r.tipo === 'retiro' ? 'neg' : 'pos'}">${r.tipo === 'retiro' ? '−' : '+'} ${f2(Math.abs(Number(r.monto) || 0))}</td><td>${esc(donde(r))}</td></tr>`).join('')}
+      <tr class="tot"><td colspan="2">Neto ${anio ? anio : ''}</td><td class="n ${neto < 0 ? 'neg' : 'pos'}">${neto < 0 ? '−' : '+'} ${f2(Math.abs(neto))}</td><td></td></tr></tbody></table>`;
+  }).join('');
+  const w = window.open('', '_blank'); if (!w) return toast('El navegador bloqueó la ventana de impresión', 'error');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Aportes y retiros ${esc(anio)}</title><style>
+    @page { size:A4 portrait; margin:12mm 12mm 14mm; @top-center{content:"";} @bottom-center{content:counter(page);font-size:9px;color:#888;font-family:Helvetica,Arial,sans-serif;} }
+    body { font-family:Helvetica,Arial,sans-serif; color:#111; max-width:720px; margin:0 auto; padding:18px; font-size:11px; }
+    h1 { font-size:17px; margin:0 0 2px; color:#0F2A43; } .sub { font-size:10px; color:#666; margin-bottom:12px; }
+    h2 { font-size:12.5px; color:#0F2A43; margin:16px 0 5px; border-bottom:1.5px solid #A8842F; padding-bottom:3px; break-after:avoid; }
+    table { width:100%; border-collapse:collapse; } th { text-align:left; font-size:9.5px; text-transform:uppercase; color:#555; border-bottom:1px solid #bbb; padding:3px 4px; }
+    td { padding:3px 4px; border-bottom:1px solid #eee; vertical-align:top; } tr { break-inside:avoid; } .n { text-align:right; white-space:nowrap; }
+    .neg { color:#b23b3b; } .pos { color:#2e7d4f; } .tot td { font-weight:700; border-top:1px solid #bbb; border-bottom:none; }
+    .print-btn { position:fixed; top:14px; right:14px; background:#A8842F; color:#fff; border:none; padding:8px 18px; border-radius:6px; cursor:pointer; }
+    @media print { .print-btn { display:none; } body { padding:0; } }
+  </style></head><body><button class="print-btn" onclick="window.print()">🖨 Imprimir</button>
+  <h1>Aportes y retiros por cuenta${anio ? ' · ' + esc(anio) : ''}</h1><div class="sub">OFFIDA · ${new Date().toLocaleDateString('es-AR')}</div>${bloques}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch (e) {} }, 300);
+}
 function apContraparte(r) {
   if (!r || !r.vinculo_id) return null;
   return (_apPorVinculo[r.vinculo_id] || []).find(x => x.id !== r.id) || null;
@@ -11102,6 +11166,7 @@ async function renderChqCierre() {
   C = { ...C, faltan: _todos.filter(f => !_okSet.has(f.clave) && !_esSinExt(f)),
         aceptados: _todos.filter(f => _okSet.has(f.clave) || _esSinExt(f)).map(f => ({ ...f, sinExt: !_okSet.has(f.clave) && _esSinExt(f) })) };
   window._chqFaltTxt = _chqTxtFaltantes(C.faltan, M, Y);
+  window._chqFaltLista = { faltan: C.faltan, M, Y };   // v292 — para el PDF por servicio
 
   // ── Conciliación (solo si hay archivo cargado y es del mismo ejercicio)
   const claves = [];
@@ -11144,7 +11209,13 @@ async function renderChqCierre() {
         Lo <b>bimestral</b> (3 o más veces seguidas cada dos meses en el último año, como el ABL o las patentes) se reclama sólo en el mes que le toca.
         Lo esporádico no se reclama. MFL, vendidos y dados de baja quedan afuera.</p>
       <div style="display:flex;justify-content:flex-end;margin:-6px 0 8px">
-        <button class="btn-secondary" style="padding:4px 12px;font-size:11px" onclick="chqCopiarFaltantes()">Copiar lista para mensaje</button></div>
+        <span style="position:relative;display:inline-flex">
+          <button class="btn-secondary" style="padding:4px 12px;font-size:11px;border-top-right-radius:0;border-bottom-right-radius:0" onclick="chqCopiarFaltantes()">Copiar lista para mensaje</button>
+          <button class="btn-secondary" title="Más opciones" style="padding:4px 8px;font-size:11px;border-left:none;border-top-left-radius:0;border-bottom-left-radius:0"
+            onclick="event.stopPropagation();const m=document.getElementById('chq-falt-menu');m.style.display=m.style.display==='block'?'none':'block'">▾</button>
+          <div id="chq-falt-menu" style="display:none;position:absolute;right:0;top:100%;margin-top:4px;z-index:50;background:var(--bg2);border:1px solid var(--border);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.25);min-width:230px">
+            <button class="btn-secondary" style="width:100%;border:none;text-align:left;padding:8px 12px;font-size:12px" onclick="document.getElementById('chq-falt-menu').style.display='none';chqImprimirFaltantes()">🖨 PDF para imprimir (colores por servicio)</button>
+          </div></span></div>
       ${!_okTabla ? `<p style="font-size:11px;color:var(--gold);margin:0 0 8px">Para usar el tic "está bien que falte" hay que correr el SQL de <code>completitud_ok</code>.</p>` : ''}
       ${C.faltan.length ? `<div class="table-wrap"><table style="font-size:12px">
         <thead><tr><th>Rubro</th><th>Activo</th><th>Falta</th><th class="num">Meses previos</th><th style="width:70px;text-align:center" title="Marcá si está bien que falte y no hay que cargarlo">OK</th></tr></thead>
@@ -11290,6 +11361,55 @@ function _chqTxtFaltantes(faltan, M, Y) {
     if (!g.has(f.nombre)) g.set(f.nombre, []); g.get(f.nombre).push(f.rubro); });
   return tit + '\n\n' + [...gr].map(([g, acts]) => g + ':\n' + [...acts].map(([n, rs]) => `${n} — ${rs.join(', ')}`).join('\n')).join('\n\n');
 }
+/* v292 — PDF DE FALTANTES CON COLORES POR SERVICIO (Timoteo, 29/12): flechita al lado de "Copiar lista para mensaje".
+   Cada faltante de propiedades se pinta según el servicio y la empresa que lo cobra, para repartir los pagos.
+   Agregados por Claude (estaban en el COMPLETO y no en la lista de Timoteo, a confirmar): cable de Martona 40,
+   ABL de Arce 883 5D y de Caminito. Evoque 503 tiene luz pero no se sabe la empresa: queda sin color. */
+const CHQ_SERV = [
+  { campo:'cable',    lbl:'Cable · Flow',    col:'#d32f2f', props:['Palacio Alcorta','Vitta','11 de Septiembre 1918','11 de Septiembre 1399','Martona 116','Martona 40'] },
+  { campo:'gas',      lbl:'Gas · Camuzzi',   col:'#ef6c00', props:['Martona 40','Martona 116'] },
+  { campo:'gas',      lbl:'Gas · Metrogas',  col:'#29b6f6', props:['11 de Septiembre 1918','11 de Septiembre 1399','Zapata'] },
+  { campo:'luz',      lbl:'Luz · Edenor',    col:'#2e7d32', props:['11 de Septiembre 1918','11 de Septiembre 1399','Vitta'] },
+  { campo:'luz',      lbl:'Luz · Edesur',    col:'#1565c0', props:['Martona 40','Martona 116','Zapata'] },
+  { campo:'arba_abl', lbl:'ARBA',            col:'#fbc02d', props:['Martona 40','Martona 116'] },
+  { campo:'arba_abl', lbl:'ABL',             col:'#7b1fa2', props:['11 de Septiembre 1918','11 de Septiembre 1399','Conesa','Zapata','Vitta','Arce 883 5D','Caminito'] },
+];
+function _chqServDe(f) {
+  const m = /^p\|[^|]+\|(.+)$/.exec(f.clave || ''); if (!m) return null;
+  const n = (f.nombre || '').trim();
+  return CHQ_SERV.find(s => s.campo === m[1] && s.props.some(p => n === p || n.startsWith(p + ' '))) || null;
+}
+function chqImprimirFaltantes() {
+  const L = window._chqFaltLista;
+  if (!L || !L.faltan.length) return toast('No hay faltantes para imprimir', 'error');
+  const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const filas = L.faltan.map((f, i, arr) => {
+    const s = _chqServDe(f);
+    const cab = (i === 0 || arr[i - 1].grupo !== f.grupo) ? `<tr><td colspan="3" class="gr">${esc(f.grupo)}</td></tr>` : '';
+    return cab + `<tr style="${s ? `background:${s.col}22` : ''}">
+      <td class="bd" style="background:${s ? s.col : 'transparent'}"></td>
+      <td><b>${esc(f.nombre)}</b></td>
+      <td>${esc(f.rubro)}${s ? ` <span class="tag" style="background:${s.col}">${esc(s.lbl)}</span>` : ''}</td></tr>`;
+  }).join('');
+  const usados = CHQ_SERV.filter(s => L.faltan.some(f => _chqServDe(f) === s));
+  const ley = (usados.length ? usados : CHQ_SERV).map(s => `<span class="tag" style="background:${s.col}">${esc(s.lbl)}</span>`).join(' ');
+  const w = window.open('', '_blank');
+  if (!w) return toast('El navegador bloqueó la ventana: permití ventanas emergentes', 'error');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Faltantes ${LK_MESNOM[L.M - 1]} ${L.Y}</title><style>
+    @page { size: A4 portrait; margin: 14mm; }
+    body { font: 12px/1.45 Arial, sans-serif; color: #222; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    h1 { font-size: 17px; margin: 0 0 4px; } .sub { color: #666; font-size: 11px; margin-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; } td { padding: 5px 8px; border-bottom: 1px solid #ddd; vertical-align: middle; }
+    td.bd { width: 6px; padding: 0; } td.gr { font-weight: bold; color: #8a6d1d; background: #f3f0e8; padding-top: 8px; }
+    .tag { display: inline-block; color: #fff; font-size: 10px; font-weight: bold; padding: 1px 7px; border-radius: 9px; margin-left: 4px; }
+    .print-btn { position: fixed; top: 10px; right: 10px; padding: 6px 14px; } @media print { .print-btn { display: none; } }
+  </style></head><body><button class="print-btn" onclick="window.print()">🖨 Imprimir</button>
+    <h1>Faltantes ${LK_MESNOM[L.M - 1]} ${L.Y}</h1>
+    <div class="sub">${L.faltan.length} rubro${L.faltan.length === 1 ? '' : 's'} sin cargar · ${ley}</div>
+    <table><tbody>${filas}</tbody></table></body></html>`);
+  w.document.close(); setTimeout(() => { try { w.focus(); w.print(); } catch (e) {} }, 400);
+}
+document.addEventListener('click', () => { const m = document.getElementById('chq-falt-menu'); if (m) m.style.display = 'none'; });
 async function chqCopiarFaltantes() {
   const t = window._chqFaltTxt || '';
   try { await navigator.clipboard.writeText(t); toast('Lista copiada ✓ — pegala en el mensaje', 'success'); }
@@ -21314,7 +21434,7 @@ function exportarPDF() {
 // ============================================
 // SERVICE WORKER REGISTRATION
 // ============================================
-const APP_VERSION = '20261218-290';
+const APP_VERSION = '20261229-292';
 if ('serviceWorker' in navigator) {
   // Ruta RELATIVA a index.html, no absoluta. Hoy resuelve a /Family-Office/sw.js igual que antes;
   // con dominio propio el sitio pasa a servirse desde la raíz y resuelve a /sw.js sin tocar nada.
